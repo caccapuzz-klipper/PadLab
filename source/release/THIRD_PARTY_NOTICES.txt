@@ -1,0 +1,47 @@
+﻿PadLab v0.4.2 — Third-Party Notices
+===================================
+
+PadLab original material that PadLab has the right to license is released under GNU GPL v3.0 only. Third-party components/assets retain their own licenses.
+
+1. Nefarius.ViGEm.Client 1.21.256
+---------------------------------
+Bundled runtime/build-input file: Nefarius.ViGEm.Client.dll
+Source project: https://github.com/nefarius/ViGEm.NET
+Package: https://www.nuget.org/packages/Nefarius.ViGEm.Client/1.21.256
+License: MIT
+Copyright: Nefarius Software Solutions e.U. / Benjamin Höglinger-Stelzer
+
+Full license text:
+  licenses/Nefarius.ViGEm.Client.LICENSE.txt
+Detailed managed/native build-input provenance is in the corresponding Source.zip at:
+  release/THIRD_PARTY_SOURCE_PROVENANCE.txt
+
+PadLab does not redistribute the ViGEmBus driver installer. ViGEmBus is an external prerequisite for virtual Xbox 360 controller output.
+
+2. Microsoft Fluent System Icons
+--------------------------------
+PadLab embeds SVG path geometry from seven Microsoft Fluent System Icons Regular 20px assets in the WPF navigation UI.
+Source: https://github.com/microsoft/fluentui-system-icons
+Pinned source revision used by PadLab: a3de63245b4fa49c30e20d9838593a105affe774
+License: MIT
+Copyright (c) 2020 Microsoft Corporation
+
+Full reviewed notice/license text and the seven asset paths:
+  licenses/Microsoft.Fluent.SystemIcons.LICENSE.txt
+
+3. Inno Setup
+-------------
+PadLab's Windows Setup executable is built with Inno Setup.
+Project: https://jrsoftware.org/
+Source: https://github.com/jrsoftware/issrc
+Copyright (C) 1997-2026 Jordan Russell. All rights reserved.
+Portions Copyright (C) 2000-2026 Martijn Laan. All rights reserved.
+
+Reviewed license text:
+  licenses/Inno_Setup.LICENSE.txt
+
+4. Vendor material not redistributed by PadLab
+----------------------------------------------
+PadLab does not redistribute EasySMX official receiver firmware, firmware updater, or official application software.
+Product/vendor names are used only to identify compatible hardware and workflows.
+PadLab is an independent community project and is not affiliated with or endorsed by EasySMX.

@@ -1,0 +1,34 @@
+﻿PadLab v0.4.2 — Third-Party Source Provenance
+================================================
+
+Status: RELEASE-EVIDENCE RECORD. Proven facts and unresolved provenance are kept separate.
+
+Nefarius.ViGEm.Client.dll distributed/build input
+- PadLab exact file SHA256: 4458301000B732D115521E99F9936F4EDB70D6CEB3036EF158715E0E6B8902E0
+- Managed package identity: Nefarius.ViGEm.Client 1.21.256
+- Upstream repository: https://github.com/nefarius/ViGEm.NET
+- Upstream tag: v1.21.256
+- Tag commit: 50422c0f9703059405b133ef61f27b516339f82b
+- License: MIT (full text in licenses/Nefarius.ViGEm.Client.LICENSE.txt)
+
+Embedded native ViGEmClient.dll resources observed in the exact PadLab managed DLL
+- x86: Size=101888; SHA256=5115F9A8B913B110D531A494387C6C7ED908DAFFF75995F1ED33BD892602753F; FileVersion=1.21.233.0
+- x64: Size=141312; SHA256=00303F99E1968D523FBD08A7C691D60D145B7335059EC593947841D124C10875; FileVersion=1.21.233.0
+- ViGEm.NET v1.21.256 build source shows these native libraries are obtained from the separate nefarius/ViGEmClient AppVeyor project before Costura/Fody embedding.
+- Native upstream repository: https://github.com/nefarius/ViGEmClient
+- Native repository license: MIT.
+
+Nefarius exact-source evidence boundary
+The current evidence does not establish an authoritative AppVeyor build-233 -> Git commit mapping for the two embedded native 1.21.233.0 artifacts. Commit 7e471cbfeaef6d06d01b66c33b6811e071e62866 is a historical candidate around the observed binary build time, but it is not recorded as exact provenance because the mapping is unproven.
+The exact local DLL build input, managed-source origin, native-source origin, and applicable licenses are preserved without rewriting runtime bytes merely to simplify provenance.
+
+Microsoft Fluent System Icons embedded navigation geometry
+- Upstream repository: https://github.com/microsoft/fluentui-system-icons
+- Pinned source revision: a3de63245b4fa49c30e20d9838593a105affe774
+- Assets used: Home 20 Regular, Options 20 Regular, Compass Northwest 20 Regular, Text Bullet List LTR 20 Regular, Pulse 20 Regular, Settings 20 Regular, Phone Vibrate 20 Regular.
+- License: MIT.
+- Full reviewed notice and exact upstream asset paths: licenses/Microsoft.Fluent.SystemIcons.LICENSE.txt
+
+CLOSED SOURCE CONFIRMATION — six controller PNG assets
+On 2026-11-30 Murphy605 confirmed that the six GUI controller images (ControllerFront.png, ControllerFrontAlpha2.png, ControllerFrontNeutralSource.png, ControllerFrontRearSource.png, ControllerRear.png, ControllerRearAlpha2.png) are based on photographs taken by the author, redrawn using AI-assisted line artwork, with manufacturer logos removed. This is direct author confirmation, not independent verification of the original photographs. No claim is made to ownership of the controller industrial design or manufacturer trademarks. The current product retains ControllerFront.png, ControllerFrontAlpha2.png and ControllerRearAlpha2.png; the other three are historical design assets, not part of the current product. Retained PNG bytes are unchanged.
+PadLab Hidden PL logo: project-designed vector, selected variant 02. No third-party icon assets added for the tray menu.

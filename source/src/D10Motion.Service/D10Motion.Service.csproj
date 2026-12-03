@@ -1,0 +1,17 @@
+﻿<!-- Part of PadLab. Copyright (C) 2026 Murphy605 (original PadLab portions).
+SPDX-License-Identifier: GPL-3.0-only
+See LICENSE.txt and COPYRIGHT.txt; third-party notices remain applicable. -->
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <AssemblyName>D10MotionService</AssemblyName>
+    <RootNamespace>D10Motion.Service</RootNamespace>
+    <Title>PadLab Service</Title>
+    <AssemblyVersion>0.8.0.0</AssemblyVersion>
+    <FileVersion>0.4.2.0</FileVersion>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\D10Motion.Protocol\D10Motion.Protocol.csproj" />
+    <ProjectReference Include="..\D10Motion.Core\D10Motion.Core.csproj" />
+  </ItemGroup>
+</Project>

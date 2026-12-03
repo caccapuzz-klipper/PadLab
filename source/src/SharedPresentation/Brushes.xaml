@@ -1,0 +1,76 @@
+<!-- Part of PadLab. Copyright (C) 2026 Murphy605 (original PadLab portions).
+SPDX-License-Identifier: GPL-3.0-only
+See LICENSE.txt and COPYRIGHT.txt; third-party notices remain applicable. -->
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <SolidColorBrush x:Key="WindowBackground" Color="{DynamicResource WindowBackgroundColor}" />
+    <SolidColorBrush x:Key="SidebarBrush" Color="{DynamicResource SidebarBrushColor}" />
+    <SolidColorBrush x:Key="SidebarHoverBrush" Color="{DynamicResource SidebarHoverBrushColor}" />
+    <SolidColorBrush x:Key="PanelBackground" Color="{DynamicResource PanelBackgroundColor}" />
+    <SolidColorBrush x:Key="InsetBrush" Color="{DynamicResource InsetBrushColor}" />
+    <SolidColorBrush x:Key="TextBrush" Color="{DynamicResource TextBrushColor}" />
+    <SolidColorBrush x:Key="MutedBrush" Color="{DynamicResource MutedBrushColor}" />
+    <SolidColorBrush x:Key="WeakTextBrush" Color="{DynamicResource WeakTextBrushColor}" />
+    <SolidColorBrush x:Key="BorderBrush" Color="{DynamicResource BorderBrushColor}" />
+    <SolidColorBrush x:Key="ControlBorderBrush" Color="{DynamicResource ControlBorderBrushColor}" />
+    <SolidColorBrush x:Key="LineBrush" Color="{DynamicResource LineBrushColor}" />
+    <SolidColorBrush x:Key="TrackBrush" Color="{DynamicResource TrackBrushColor}" />
+    <SolidColorBrush x:Key="ScrollThumbBrush" Color="{DynamicResource ScrollThumbBrushColor}" />
+    <SolidColorBrush x:Key="ScrollHoverBrush" Color="{DynamicResource ScrollHoverBrushColor}" />
+    <SolidColorBrush x:Key="ScrollDragBrush" Color="{DynamicResource ScrollDragBrushColor}" />
+    <SolidColorBrush x:Key="DisabledBrush" Color="{DynamicResource DisabledBrushColor}" />
+    <SolidColorBrush x:Key="PrimaryBrush" Color="{DynamicResource PrimaryBrushColor}" />
+    <SolidColorBrush x:Key="PrimaryHoverBrush" Color="{DynamicResource PrimaryHoverBrushColor}" />
+    <SolidColorBrush x:Key="AccentTextBrush" Color="{DynamicResource AccentTextBrushColor}" />
+    <SolidColorBrush x:Key="AccentSurfaceBrush" Color="{DynamicResource AccentSurfaceBrushColor}" />
+    <SolidColorBrush x:Key="AccentHoverSurfaceBrush" Color="{DynamicResource AccentHoverSurfaceBrushColor}" />
+    <SolidColorBrush x:Key="AccentPressedSurfaceBrush" Color="{DynamicResource AccentPressedSurfaceBrushColor}" />
+    <SolidColorBrush x:Key="AccentSoftBrush" Color="{DynamicResource AccentSoftBrushColor}" />
+    <SolidColorBrush x:Key="BlueDataBrush" Color="{DynamicResource BlueDataBrushColor}" />
+    <SolidColorBrush x:Key="BlueTextBrush" Color="{DynamicResource BlueTextBrushColor}" />
+    <SolidColorBrush x:Key="GreenDataBrush" Color="{DynamicResource GreenDataBrushColor}" />
+    <SolidColorBrush x:Key="GreenTextBrush" Color="{DynamicResource GreenTextBrushColor}" />
+    <SolidColorBrush x:Key="SuccessBrush" Color="{DynamicResource SuccessBrushColor}" />
+    <SolidColorBrush x:Key="SuccessBackgroundBrush" Color="{DynamicResource SuccessBackgroundBrushColor}" />
+    <SolidColorBrush x:Key="SuccessBorderBrush" Color="{DynamicResource SuccessBorderBrushColor}" />
+    <SolidColorBrush x:Key="WarningBrush" Color="{DynamicResource WarningBrushColor}" />
+    <SolidColorBrush x:Key="WarningBannerBackgroundBrush" Color="{DynamicResource WarningBannerBackgroundBrushColor}" />
+    <SolidColorBrush x:Key="WarningBannerBorderBrush" Color="{DynamicResource WarningBannerBorderBrushColor}" />
+    <SolidColorBrush x:Key="WarningBannerTextBrush" Color="{DynamicResource WarningBannerTextBrushColor}" />
+    <SolidColorBrush x:Key="DangerBrush" Color="{DynamicResource DangerBrushColor}" />
+    <SolidColorBrush x:Key="DangerBannerBackgroundBrush" Color="{DynamicResource DangerBannerBackgroundBrushColor}" />
+    <SolidColorBrush x:Key="DangerBannerBorderBrush" Color="{DynamicResource DangerBannerBorderBrushColor}" />
+    <SolidColorBrush x:Key="DangerHoverBrush" Color="{DynamicResource DangerHoverBrushColor}" />
+    <SolidColorBrush x:Key="DangerPressedBrush" Color="{DynamicResource DangerPressedBrushColor}" />
+    <SolidColorBrush x:Key="DangerSolidHoverBrush" Color="{DynamicResource DangerSolidHoverBrushColor}" />
+    <SolidColorBrush x:Key="DangerSolidPressedBrush" Color="{DynamicResource DangerSolidPressedBrushColor}" />
+    <SolidColorBrush x:Key="DangerSolidTextBrush" Color="{DynamicResource DangerSolidTextBrushColor}" />
+    <SolidColorBrush x:Key="ThumbBrush" Color="{DynamicResource ThumbBrushColor}" />
+    <SolidColorBrush x:Key="ThumbBorderBrush" Color="{DynamicResource ThumbBorderBrushColor}" />
+    <SolidColorBrush x:Key="LogoPadBrush" Color="{DynamicResource LogoPadBrushColor}" />
+    <SolidColorBrush x:Key="LogoLabBrush" Color="{DynamicResource LogoLabBrushColor}" />
+    <SolidColorBrush x:Key="PlotBackgroundBrush" Color="{DynamicResource PlotBackgroundBrushColor}" />
+    <SolidColorBrush x:Key="PlotGridBrush" Color="{DynamicResource PlotGridBrushColor}" />
+    <SolidColorBrush x:Key="PlotOutlineBrush" Color="{DynamicResource PlotOutlineBrushColor}" />
+    <SolidColorBrush x:Key="PlotDeadBrush" Color="{DynamicResource PlotDeadBrushColor}" />
+    <SolidColorBrush x:Key="PlotActiveBrush" Color="{DynamicResource PlotActiveBrushColor}" />
+    <SolidColorBrush x:Key="PlotSaturationBrush" Color="{DynamicResource PlotSaturationBrushColor}" />
+    <SolidColorBrush x:Key="PlotThresholdBrush" Color="{DynamicResource PlotThresholdBrushColor}" />
+    <SolidColorBrush x:Key="LogBackgroundBrush" Color="{DynamicResource LogBackgroundBrushColor}" />
+    <SolidColorBrush x:Key="LogTextBrush" Color="{DynamicResource LogTextBrushColor}" />
+    <SolidColorBrush x:Key="OverlayBrush" Color="{DynamicResource OverlayBrushColor}" />
+    <SolidColorBrush x:Key="StrongOverlayBrush" Color="{DynamicResource StrongOverlayBrushColor}" />
+    <SolidColorBrush x:Key="DragBadgeBackgroundBrush" Color="{DynamicResource DragBadgeBackgroundBrushColor}" />
+    <SolidColorBrush x:Key="DragBadgeBorderBrush" Color="{DynamicResource DragBadgeBorderBrushColor}" />
+    <SolidColorBrush x:Key="DragBadgeTextBrush" Color="{DynamicResource DragBadgeTextBrushColor}" />
+    <SolidColorBrush x:Key="StripeBrush" Color="{DynamicResource StripeBrushColor}" />
+    <SolidColorBrush x:Key="MappingDropFillBrush" Color="{DynamicResource MappingDropFillBrushColor}" />
+    <SolidColorBrush x:Key="MappingSelectedFillBrush" Color="{DynamicResource MappingSelectedFillBrushColor}" />
+    <SolidColorBrush x:Key="MappingHoverFillBrush" Color="{DynamicResource MappingHoverFillBrushColor}" />
+    <SolidColorBrush x:Key="CurveAreaBrush" Color="{DynamicResource CurveAreaBrushColor}" />
+    <SolidColorBrush x:Key="OverlayHoverBrush" Color="{DynamicResource OverlayHoverBrushColor}" />
+    <SolidColorBrush x:Key="OverlayPressedBrush" Color="{DynamicResource OverlayPressedBrushColor}" />
+    <SolidColorBrush x:Key="TranslucentPanelBrush" Color="{DynamicResource TranslucentPanelBrushColor}" />
+    <SolidColorBrush x:Key="IconOutlineBrush" Color="{DynamicResource IconOutlineBrushColor}" />
+    <SolidColorBrush x:Key="DesktopIconTextBrush" Color="{DynamicResource DesktopIconTextBrushColor}" />
+</ResourceDictionary>

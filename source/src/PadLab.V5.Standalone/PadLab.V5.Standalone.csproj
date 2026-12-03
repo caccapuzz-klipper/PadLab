@@ -1,0 +1,23 @@
+<!-- Part of PadLab. Copyright (C) 2026 Murphy605 (original PadLab portions).
+SPDX-License-Identifier: GPL-3.0-only
+See LICENSE.txt and COPYRIGHT.txt; third-party notices remain applicable. -->
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <UseWPF>true</UseWPF>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <AssemblyName>PadLab.V5.Standalone</AssemblyName>
+    <RootNamespace>PadLab.V5.Standalone</RootNamespace>
+    <Title>PadLab Device Setup</Title>
+    <ApplicationIcon>..\D10Motion.Control\Assets\PadLab.ico</ApplicationIcon>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\PadLab.V5.Core\PadLab.V5.Core.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <Page Include="..\SharedPresentation\Light.xaml" Link="Themes\Light.xaml" />
+    <Page Include="..\SharedPresentation\Dark.xaml" Link="Themes\Dark.xaml" />
+    <Page Include="..\SharedPresentation\Brushes.xaml" Link="Themes\Brushes.xaml" />
+    <Compile Include="..\SharedPresentation\ThemePalette.cs" Link="Themes\ThemePalette.cs" />
+  </ItemGroup>
+</Project>

@@ -1,0 +1,40 @@
+﻿<!-- Part of PadLab. Copyright (C) 2026 Murphy605 (original PadLab portions).
+SPDX-License-Identifier: GPL-3.0-only
+See LICENSE.txt and COPYRIGHT.txt; third-party notices remain applicable. -->
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <UseWPF>true</UseWPF>
+    <UseWindowsForms>true</UseWindowsForms>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <AssemblyName>D10MotionControl</AssemblyName>
+    <RootNamespace>D10MotionControl</RootNamespace>
+    <Title>PadLab</Title>
+    <ApplicationIcon>Assets\PadLab.ico</ApplicationIcon>
+    <AssemblyVersion>0.8.0.0</AssemblyVersion>
+    <FileVersion>0.4.2.0</FileVersion>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\D10Motion.Protocol\D10Motion.Protocol.csproj" />
+    <ProjectReference Include="..\PadLab.V5.Core\PadLab.V5.Core.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <None Remove="Assets\*.png" />
+    <Resource Include="Assets\*.png" />
+  </ItemGroup>
+  <ItemGroup>
+    <None Update="Assets\PadLab.ico" Link="PadLab.ico" TargetPath="PadLab.ico" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <Content Include="..\..\release\LICENSE.txt" Link="LICENSE.txt" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <Content Include="..\..\release\COPYRIGHT.txt" Link="COPYRIGHT.txt" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <Content Include="..\..\release\THIRD_PARTY_NOTICES.txt" Link="THIRD_PARTY_NOTICES.txt" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <Content Include="..\..\release\licenses\Inno_Setup.LICENSE.txt" Link="licenses\Inno_Setup.LICENSE.txt" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <Content Include="..\..\release\licenses\Microsoft.Fluent.SystemIcons.LICENSE.txt" Link="licenses\Microsoft.Fluent.SystemIcons.LICENSE.txt" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <Content Include="..\..\release\licenses\Nefarius.ViGEm.Client.LICENSE.txt" Link="licenses\Nefarius.ViGEm.Client.LICENSE.txt" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+  <ItemGroup>
+    <Page Include="..\SharedPresentation\Light.xaml" Link="Themes\Light.xaml" />
+    <Page Include="..\SharedPresentation\Dark.xaml" Link="Themes\Dark.xaml" />
+    <Page Include="..\SharedPresentation\Brushes.xaml" Link="Themes\Brushes.xaml" />
+    <Compile Include="..\SharedPresentation\ThemePalette.cs" Link="Themes\ThemePalette.cs" />
+  </ItemGroup>
+</Project>

@@ -1,0 +1,87 @@
+<!-- Part of PadLab. Copyright (C) 2026 Murphy605 (original PadLab portions).
+SPDX-License-Identifier: GPL-3.0-only
+See LICENSE.txt and COPYRIGHT.txt; third-party notices remain applicable. -->
+<dialogs:DialogWindowBase x:Class="D10MotionControl.Dialogs.CloseBehaviorDialog"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:dialogs="clr-namespace:D10MotionControl.Dialogs"
+        xmlns:shell="clr-namespace:System.Windows.Shell;assembly=PresentationFramework"
+        Title="{DynamicResource Loc.B2.CloseBehaviorDialog.001}"
+        Width="520" MaxHeight="600" SizeToContent="Height"
+        ResizeMode="NoResize"
+        ShowInTaskbar="False"
+        WindowStartupLocation="CenterOwner"
+        WindowStyle="None"
+        FontFamily="Microsoft YaHei UI"
+        FontSize="14"
+        Background="{DynamicResource WindowBackground}"
+        Foreground="{DynamicResource TextBrush}">
+    <shell:WindowChrome.WindowChrome>
+        <shell:WindowChrome CaptionHeight="36"
+                            ResizeBorderThickness="0"
+                            CornerRadius="10"
+                            GlassFrameThickness="0"
+                            UseAeroCaptionButtons="False" />
+    </shell:WindowChrome.WindowChrome>
+
+    <Border Background="{DynamicResource WindowBackground}"
+            BorderBrush="{DynamicResource BorderBrush}"
+            BorderThickness="1"
+            CornerRadius="10">
+        <Grid>
+            <Grid.RowDefinitions>
+                <RowDefinition Height="36" />
+                <RowDefinition Height="Auto" />
+            </Grid.RowDefinitions>
+
+            <Grid Grid.Row="0">
+                <Image Width="24" Height="24" Margin="16,0,0,0" HorizontalAlignment="Left" VerticalAlignment="Center" Source="{DynamicResource PadLabLogo}"/>
+                <TextBlock Text="{DynamicResource Loc.B2.CloseBehaviorDialog.002}"
+                           Style="{StaticResource DialogCaptionTextStyle}"
+                           Margin="48,0,0,0"
+                           VerticalAlignment="Center" />
+                <Button Content="×"
+                        ToolTip="{DynamicResource Loc.B2.CloseBehaviorDialog.003}"
+                        HorizontalAlignment="Right"
+                        Style="{StaticResource DialogCloseButtonStyle}"
+                        shell:WindowChrome.IsHitTestVisibleInChrome="True"
+                        Click="Cancel_Click" />
+            </Grid>
+
+            <Border Grid.Row="1" Margin="16,10,16,16"
+                    Style="{StaticResource CardStyle}" Padding="18">
+                <Grid>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                    </Grid.RowDefinitions>
+                    <StackPanel>
+                        <TextBlock Text="{DynamicResource Loc.B2.CloseBehaviorDialog.004}"
+                                   Style="{StaticResource DialogTitleStyle}" TextWrapping="Wrap" />
+                        <TextBlock Text="{DynamicResource Loc.B2.CloseBehaviorDialog.005}"
+                                   Style="{StaticResource CaptionStyle}" TextWrapping="Wrap" Margin="0,8,0,0" />
+                    </StackPanel>
+
+                    <StackPanel Grid.Row="1" Margin="0,12,0,0">
+                        <CheckBox x:Name="SuppressPromptCheckBox" Content="{DynamicResource Loc.B2.CloseBehaviorDialog.006}" />
+                    </StackPanel>
+
+                    <Grid Grid.Row="2" Margin="0,12,0,0">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="12" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <Button Grid.Column="0" Style="{StaticResource DangerButtonStyle}" Click="Exit_Click">
+                            <TextBlock Text="{DynamicResource Loc.B2.CloseBehaviorDialog.007}" TextWrapping="Wrap" TextAlignment="Center" />
+                        </Button>
+                        <Button Grid.Column="2" Style="{StaticResource PrimaryButtonStyle}" IsDefault="True" Click="Minimize_Click">
+                            <TextBlock Text="{DynamicResource Loc.B2.CloseBehaviorDialog.008}" TextWrapping="Wrap" TextAlignment="Center" />
+                        </Button>
+                    </Grid>
+                </Grid>
+            </Border>
+        </Grid>
+    </Border>
+</dialogs:DialogWindowBase>

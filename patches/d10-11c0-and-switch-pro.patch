@@ -1,0 +1,1730 @@
+﻿diff --git a/src/D10Motion.Control/Infrastructure/V5DeviceSetupRoute.cs b/src/D10Motion.Control/Infrastructure/V5DeviceSetupRoute.cs
+index 619132b..42e01fc 100644
+--- a/src/D10Motion.Control/Infrastructure/V5DeviceSetupRoute.cs
++++ b/src/D10Motion.Control/Infrastructure/V5DeviceSetupRoute.cs
+@@ -58,6 +58,30 @@ public sealed class V5DeviceSetupRoute
+ 
+         if (candidates.Count == 0)
+         {
++            // No D10 in Xbox/WinUSB mode: a D10 in Switch mode (Pro Controller HID) needs no
++            // driver change and is opened by the runtime directly, so route it to the P0U backend.
++            IReadOnlyList<string> switchProPaths = await Task.Run(SwitchProPresence.EnumeratePaths, cancellationToken);
++            if (switchProPaths.Count > 0)
++            {
++                string path = switchProPaths[0];
++                string connection = SwitchProPresence.IsBluetoothPath(path) ? "Bluetooth" : "USB";
++                var info = new DriverDeviceInfo(
++                    SwitchProPresence.ToInstanceId(path),
++                    "WinUSB",
++                    "SwitchPro" + connection,
++                    "D10 (Switch Pro mode, " + connection + ")");
++                return new DriverModeQueryResult(
++                    true,
++                    false,
++                    false,
++                    1,
++                    "WinUSB",
++                    info.InstanceId,
++                    info.ConnectionKind,
++                    string.Empty,
++                    new[] { info });
++            }
++
+             return Empty(string.Empty);
+         }
+ 
+@@ -138,12 +162,8 @@ public sealed class V5DeviceSetupRoute
+ 
+         string infLeaf = Path.GetFileName(target.DriverInfPath ?? string.Empty);
+         bool healthy = target.ProblemCode == 0;
+-        bool hasExactHardwareId = target.HardwareIds.Any(x =>
+-            x.Equals("USB\\VID_045E&PID_028E", StringComparison.OrdinalIgnoreCase));
+-        bool officialInf = Regex.IsMatch(
+-            infLeaf,
+-            @"^(xbox_360.*controller.*|xusb22)\.inf$",
+-            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
++        bool hasExactHardwareId = D10UsbIdentity.HasSupportedHardwareId(target.HardwareIds);
++        bool officialInf = D10UsbIdentity.IsOfficialInfLeaf(infLeaf, target.HardwareIds);
+ 
+         if (healthy && hasExactHardwareId && officialInf && !target.HasP0UInterface)
+         {
+diff --git a/src/D10Motion.Core/P0U/D10Ep83Parser.cs b/src/D10Motion.Core/P0U/D10Ep83Parser.cs
+index afe6851..8efcd82 100644
+--- a/src/D10Motion.Core/P0U/D10Ep83Parser.cs
++++ b/src/D10Motion.Core/P0U/D10Ep83Parser.cs
+@@ -12,6 +12,13 @@ internal static class D10Ep83Parser
+     internal const int ExpectedReportLength = 64;
+     private static readonly byte[] ExpectedHeader = { 0x04, 0x1B, 0x74, 0x06 };
+ 
++    /// <summary>
++    /// The 11C0:5506 D10 revision sends a 64-byte EP83 gamepad report starting with 04 11
++    /// (sticks at 3..6, buttons at 7..10, digital triggers at 11..12) and no IMU payload.
++    /// </summary>
++    internal static bool IsCompositeRevisionReport(ReadOnlySpan<byte> report) =>
++        report.Length == ExpectedReportLength && report[0] == 0x04 && report[1] == 0x11;
++
+     internal static bool TryParse(ReadOnlySpan<byte> report, out MotionAxes axes, out string? error)
+     {
+         axes = default;
+diff --git a/src/D10Motion.Core/P0U/DeviceInterfaceEnumerator.cs b/src/D10Motion.Core/P0U/DeviceInterfaceEnumerator.cs
+index 3f2c010..fa9bbe5 100644
+--- a/src/D10Motion.Core/P0U/DeviceInterfaceEnumerator.cs
++++ b/src/D10Motion.Core/P0U/DeviceInterfaceEnumerator.cs
+@@ -11,6 +11,13 @@ internal static class DeviceInterfaceEnumerator
+ {
+     private static readonly IntPtr InvalidHandle = new(-1);
+ 
++    // 045E:028E = original D10 revision; 11C0:5506 = composite D10 revision (EP83 without IMU).
++    private static readonly (string PathFragment, string InstancePrefix)[] SupportedIds =
++    {
++        ("vid_045e&pid_028e#", "USB\\VID_045E&PID_028E\\"),
++        ("vid_11c0&pid_5506#", "USB\\VID_11C0&PID_5506\\")
++    };
++
+     internal static IReadOnlyList<DevicePathRecord> EnumerateD10Paths()
+     {
+         var result = new List<DevicePathRecord>();
+@@ -19,8 +26,9 @@ internal static class DeviceInterfaceEnumerator
+         // be passed to WinUsb_Initialize (that produced the misleading error 87).
+         EnumerateGuid(NativeMethods.D10WinUsbInterfaceGuid, result);
+         return result
+-            .Where(x => x.DevicePath.Contains("vid_045e&pid_028e", StringComparison.OrdinalIgnoreCase) ||
+-                        x.InstanceId.StartsWith("USB\\VID_045E&PID_028E\\", StringComparison.OrdinalIgnoreCase))
++            .Where(x => SupportedIds.Any(id =>
++                        x.DevicePath.Contains(id.PathFragment, StringComparison.OrdinalIgnoreCase) ||
++                        x.InstanceId.StartsWith(id.InstancePrefix, StringComparison.OrdinalIgnoreCase)))
+             .GroupBy(x => x.DevicePath, StringComparer.OrdinalIgnoreCase)
+             .Select(x => x.First())
+             .ToList();
+diff --git a/src/D10Motion.Core/P0U/MotionSteeringEngine.cs b/src/D10Motion.Core/P0U/MotionSteeringEngine.cs
+index 8b94887..cd3f97b 100644
+--- a/src/D10Motion.Core/P0U/MotionSteeringEngine.cs
++++ b/src/D10Motion.Core/P0U/MotionSteeringEngine.cs
+@@ -301,16 +301,20 @@ internal sealed class MotionSteeringEngine : IAsyncDisposable
+         _session.LastValidEp81Qpc = 0;
+         _session.LastValidEp83Qpc = 0;
+ 
++        // Switch Pro HID: one report carries buttons, sticks and IMU, so a single reader feeds
++        // both the EP81 (physical state) and EP83 (motion) processing paths.
+         _ep81ReaderTask = Task.Factory.StartNew(
+-            Ep81ReaderLoop,
++            device.IsSwitchProHid ? SwitchProReaderLoop : Ep81ReaderLoop,
+             CancellationToken.None,
+             TaskCreationOptions.LongRunning,
+             TaskScheduler.Default);
+ 
+         Action motionSourceLoop =
+-            device.Kind == D10DeviceKind.WiredUsb
+-                ? WiredEp83ReaderLoop
+-                : WirelessEp0ReaderLoop;
++            device.IsSwitchProHid
++                ? WaitForStopLoop
++                : device.Kind == D10DeviceKind.WiredUsb
++                    ? WiredEp83ReaderLoop
++                    : WirelessEp0ReaderLoop;
+         _motionSourceTask = Task.Factory.StartNew(
+             motionSourceLoop,
+             CancellationToken.None,
+@@ -1262,94 +1266,190 @@ internal sealed class MotionSteeringEngine : IAsyncDisposable
+                 continue;
+             }
+ 
+-            Interlocked.Increment(ref _session.ValidEp81Reports);
++            ProcessPhysicalReport(physical, inputQpc);
++        }
++    }
+ 
+-            D10GamepadState outputState;
+-            bool motionEnabled;
+-            D10GamepadState motionTargets;
+-            int angleMask;
+-            lock (_stateGate)
++    // Shared EP81 processing: physical state -> mapping/macros/motion compose -> ViGEm.
++    private void ProcessPhysicalReport(D10GamepadState physical, long inputQpc)
++    {
++        Interlocked.Increment(ref _session.ValidEp81Reports);
++
++        D10GamepadState outputState;
++        bool motionEnabled;
++        D10GamepadState motionTargets;
++        int angleMask;
++        lock (_stateGate)
++        {
++            // Publish the parsed EP81 state and its freshness timestamp as one state-gate
++            // generation. A Special update must never observe a fresh EP81 timestamp while
++            // still seeing the previous cached D-pad state.
++            RefreshMouseActivationLocked(Stopwatch.GetTimestamp());
++            _physicalState = physical;
++            Volatile.Write(ref _session.LastValidEp81Qpc, inputQpc);
++            bool physicalHasDirection =
++                (physical.Buttons & 0x000F) != 0;
++            TryReleaseStaleMShortcutBlockLocked(physicalHasDirection);
++            // B1-01 is specifically the case where EP81 remains healthy while the
++            // independent Special source stalls. Expire before consuming the cached
++            // M/M1/M2 state so this safety path does not depend on the separately-known
++            // watchdog worker supervision debt (B1-05).
++            _ = ExpireSpecialButtonsIfStaleLocked(inputQpc);
++            ApplyEffectiveSpecialButtonsLocked(_specialButtons.WithDirections(physical.Buttons), inputQpc);
++            _session.LastPhysicalState = physical;
++            motionEnabled = _motionOverrideEnabled;
++            // M is a driver-level modifier for Profile/motion shortcuts. Suppress
++            // D-pad before the normal mapping/macro engine while M is held, and keep
++            // suppression latched until directions return neutral if M is released first.
++            bool suppressShortcutDpad =
++                _specialButtons.M ||
++                _staleMShortcutBlockedUntilNeutral ||
++                _shortcutDpadSuppressedUntilNeutral;
++            ushort shortcutMask = suppressShortcutDpad ? (ushort)0x000F : (ushort)0x0000;
++            D10GamepadState mappingInput = shortcutMask == 0
++                ? physical
++                : physical with { Buttons = (ushort)(physical.Buttons & ~shortcutMask) };
++            RefreshMouseActivationLocked(Stopwatch.GetTimestamp());
++            motionTargets = motionEnabled ? ComposeMotion(D10GamepadState.Neutral) : D10GamepadState.Neutral;
++            if (motionEnabled && _profile.MouseMotionMode && (_profile.MouseHorizontalEnabled || _profile.MouseVerticalEnabled) && _mouseOutputPermitted && !IsMacroRecordingExclusive)
++                mappingInput = mappingInput.MaskPhysicalSticks(_profile.MouseStickMask);
++            angleMask = RefreshAngleBindingsLocked(inputQpc);
++            D10GamepadState mapped = _buttonRemap.Process(
++                mappingInput, _specialButtons, inputQpc, _anglePose.HasValue ? _profile.AngleBindings : null, angleMask, _angleActivationPressed);
++            bool macroRecording = Volatile.Read(ref _macroRecordingExclusive);
++            outputState = macroRecording
++                ? D10GamepadState.Neutral
++                : motionEnabled
++                    ? ComposeMotion(mapped)
++                    : mapped;
++        }
++
++        // Mirror every valid physical EP81 report into ViGEm. Deduplicating unchanged
++        // states made continuous stick movement look fast while held buttons/triggers could
++        // appear to update only at the consumer's own polling cadence.
++        lock (_outputGate)
++        {
++            if (Volatile.Read(ref _macroRecordingExclusive))
+             {
+-                // Publish the parsed EP81 state and its freshness timestamp as one state-gate
+-                // generation. A Special update must never observe a fresh EP81 timestamp while
+-                // still seeing the previous cached D-pad state.
+-                RefreshMouseActivationLocked(Stopwatch.GetTimestamp());
+-                _physicalState = physical;
+-                Volatile.Write(ref _session.LastValidEp81Qpc, inputQpc);
+-                bool physicalHasDirection =
+-                    (physical.Buttons & 0x000F) != 0;
+-                TryReleaseStaleMShortcutBlockLocked(physicalHasDirection);
+-                // B1-01 is specifically the case where EP81 remains healthy while the
+-                // independent Special source stalls. Expire before consuming the cached
+-                // M/M1/M2 state so this safety path does not depend on the separately-known
+-                // watchdog worker supervision debt (B1-05).
+-                _ = ExpireSpecialButtonsIfStaleLocked(inputQpc);
+-                ApplyEffectiveSpecialButtonsLocked(_specialButtons.WithDirections(physical.Buttons), inputQpc);
+-                _session.LastPhysicalState = physical;
+-                motionEnabled = _motionOverrideEnabled;
+-                // M is a driver-level modifier for Profile/motion shortcuts. Suppress
+-                // D-pad before the normal mapping/macro engine while M is held, and keep
+-                // suppression latched until directions return neutral if M is released first.
+-                bool suppressShortcutDpad =
+-                    _specialButtons.M ||
+-                    _staleMShortcutBlockedUntilNeutral ||
+-                    _shortcutDpadSuppressedUntilNeutral;
+-                ushort shortcutMask = suppressShortcutDpad ? (ushort)0x000F : (ushort)0x0000;
+-                D10GamepadState mappingInput = shortcutMask == 0
+-                    ? physical
+-                    : physical with { Buttons = (ushort)(physical.Buttons & ~shortcutMask) };
+-                RefreshMouseActivationLocked(Stopwatch.GetTimestamp());
+-                motionTargets = motionEnabled ? ComposeMotion(D10GamepadState.Neutral) : D10GamepadState.Neutral;
+-                if (motionEnabled && _profile.MouseMotionMode && (_profile.MouseHorizontalEnabled || _profile.MouseVerticalEnabled) && _mouseOutputPermitted && !IsMacroRecordingExclusive)
+-                    mappingInput = mappingInput.MaskPhysicalSticks(_profile.MouseStickMask);
+-                angleMask = RefreshAngleBindingsLocked(inputQpc);
+-                D10GamepadState mapped = _buttonRemap.Process(
+-                    mappingInput, _specialButtons, inputQpc, _anglePose.HasValue ? _profile.AngleBindings : null, angleMask, _angleActivationPressed);
+-                bool macroRecording = Volatile.Read(ref _macroRecordingExclusive);
+-                outputState = macroRecording
+-                    ? D10GamepadState.Neutral
+-                    : motionEnabled
+-                        ? ComposeMotion(mapped)
+-                        : mapped;
++                outputState = D10GamepadState.Neutral;
+             }
++            _output.Submit(outputState);
++            _session.LastOutputState = outputState;
++            _watchdogNeutral = false;
++        }
+ 
+-            // Mirror every valid physical EP81 report into ViGEm. Deduplicating unchanged
+-            // states made continuous stick movement look fast while held buttons/triggers could
+-            // appear to update only at the consumer's own polling cadence.
+-            lock (_outputGate)
++        long submittedQpc = Stopwatch.GetTimestamp();
++        Interlocked.Increment(ref _session.OutputSubmissions);
++        double processingUs =
++            (submittedQpc - inputQpc) *
++            1_000_000.0 /
++            Stopwatch.Frequency;
++        double elapsedMs =
++            (submittedQpc - _session.StartedQpc) *
++            1000.0 /
++            Stopwatch.Frequency;
++
++        _session.RecordOutput(new OutputChangeRecord(
++            Interlocked.Increment(ref _outputSequence),
++            inputQpc,
++            elapsedMs,
++            physical,
++            outputState,
++            motionEnabled,
++            motionTargets.LeftThumbX,
++            motionTargets.LeftThumbY,
++            motionTargets.RightThumbX,
++            motionTargets.RightThumbY,
++            processingUs) { AngleBindingMask = angleMask });
++    }
++
++    private void WaitForStopLoop()
++    {
++        _stop.Token.WaitHandle.WaitOne();
++    }
++
++    private void SwitchProReaderLoop()
++    {
++        SwitchProHidTransport transport = _device.SwitchPro;
++        byte[] buffer = new byte[400];
++        var failureBreaker = new UsbSessionFailureCircuitBreaker();
++        long previousMotionQpc = 0;
++
++        while (!_stop.IsCancellationRequested)
++        {
++            int length;
++            try
+             {
+-                if (Volatile.Read(ref _macroRecordingExclusive))
++                length = transport.ReadReport(buffer, 1000);
++            }
++            catch (Exception ex) when (ex is IOException or ObjectDisposedException or OperationCanceledException)
++            {
++                if (_stop.IsCancellationRequested)
+                 {
+-                    outputState = D10GamepadState.Neutral;
++                    break;
+                 }
+-                _output.Submit(outputState);
+-                _session.LastOutputState = outputState;
+-                _watchdogNeutral = false;
++
++                Interlocked.Increment(ref _session.Ep81ReadErrors);
++                _session.RecordError(0, "Switch Pro HID read failed: " + ex.Message);
++                NeutralizeFromFailure();
++                break;
+             }
+ 
+-            long submittedQpc = Stopwatch.GetTimestamp();
+-            Interlocked.Increment(ref _session.OutputSubmissions);
+-            double processingUs =
+-                (submittedQpc - inputQpc) *
+-                1_000_000.0 /
+-                Stopwatch.Frequency;
+-            double elapsedMs =
+-                (submittedQpc - _session.StartedQpc) *
+-                1000.0 /
+-                Stopwatch.Frequency;
++            long qpc = Stopwatch.GetTimestamp();
++            if (length == 0)
++            {
++                Interlocked.Increment(ref _session.Ep81ReadTimeouts);
++                if (failureBreaker.RegisterFailure(NativeMethods.ERROR_SEM_TIMEOUT, timeout: true, out _))
++                {
++                    _session.RecordError(NativeMethods.ERROR_SEM_TIMEOUT, "Switch Pro HID sustained timeout breaker opened; recycling session.");
++                    break;
++                }
+ 
+-            _session.RecordOutput(new OutputChangeRecord(
+-                Interlocked.Increment(ref _outputSequence),
+-                inputQpc,
+-                elapsedMs,
+-                physical,
+-                outputState,
+-                motionEnabled,
+-                motionTargets.LeftThumbX,
+-                motionTargets.LeftThumbY,
+-                motionTargets.RightThumbX,
+-                motionTargets.RightThumbY,
+-                processingUs) { AngleBindingMask = angleMask });
++                continue;
++            }
++
++            failureBreaker.Reset();
++            if (buffer[0] != SwitchProReportParser.FullReportId)
++            {
++                // Subcommand replies (0x21) and other report types carry no input state here.
++                continue;
++            }
++
++            Interlocked.Increment(ref _session.Ep81Reports);
++            Interlocked.Increment(ref _session.Ep83Reports);
++            long readMotionInputGeneration = MotionInputGeneration;
++            var accelModel = new SwitchProReportParser.AccelModel(
++                _profile.AccelOffsetX, _profile.AccelOffsetY, _profile.AccelOffsetZ,
++                _profile.AccelScaleX, _profile.AccelScaleY, _profile.AccelScaleZ);
++            if (!SwitchProReportParser.TryParse(
++                    buffer.AsSpan(0, length),
++                    transport.LeftStick,
++                    transport.RightStick,
++                    accelModel,
++                    out D10GamepadState physical,
++                    out MotionAxes axes,
++                    out _,
++                    out string? parseError))
++            {
++                Interlocked.Increment(ref _session.InvalidEp81Reports);
++                if (Interlocked.Read(ref _session.InvalidEp81Reports) <= 20)
++                {
++                    _session.RecordError(0, parseError ?? "Invalid Switch Pro report.");
++                }
++
++                continue;
++            }
++
++            ProcessPhysicalReport(physical, qpc);
++
++            // Keep motion timestamps strictly increasing for the consumers' interval checks.
++            if (qpc <= previousMotionQpc)
++            {
++                qpc = previousMotionQpc + 1;
++            }
++
++            previousMotionQpc = qpc;
++            ProcessWiredMotionSample(axes, qpc, readMotionInputGeneration);
+         }
+     }
+ 
+@@ -1424,6 +1524,20 @@ internal sealed class MotionSteeringEngine : IAsyncDisposable
+             }
+ 
+             Interlocked.Increment(ref _session.Ep83Reports);
++            if (D10Ep83Parser.IsCompositeRevisionReport(buffer.AsSpan(0, checked((int)transferred))))
++            {
++                // 11C0:5506 D10 revision: EP83 carries no IMU data and M/M1/M2 are not reported
++                // over USB, so keep special-button freshness alive with a neutral state.
++                lock (_stateGate)
++                {
++                    UpdateAuthoritativeSpecialButtonsLocked(
++                        D10SpecialButtons.Neutral.WithDirections(_physicalState.Buttons),
++                        qpc);
++                }
++
++                continue;
++            }
++
+             if (!D10Ep83Parser.TryParse(
+                     buffer.AsSpan(0, checked((int)transferred)),
+                     out MotionAxes axes,
+@@ -1440,20 +1554,26 @@ internal sealed class MotionSteeringEngine : IAsyncDisposable
+                 continue;
+             }
+ 
+-            lock (_stateGate)
+-            {
+-                UpdateAuthoritativeSpecialButtonsLocked(axes.Buttons.WithDirections(_physicalState.Buttons), qpc);
+-            }
++            ProcessWiredMotionSample(axes, qpc, readMotionInputGeneration);
++        }
++    }
+ 
+-            lock (_wiredHardwareCalibrationGate)
+-            {
+-                _wiredHardwareCalibrationCapture?.AddSample(qpc, axes);
+-            }
++    // Shared wired motion processing: special buttons, hardware-calibration capture, motion publish.
++    private void ProcessWiredMotionSample(MotionAxes axes, long qpc, long readMotionInputGeneration)
++    {
++        lock (_stateGate)
++        {
++            UpdateAuthoritativeSpecialButtonsLocked(axes.Buttons.WithDirections(_physicalState.Buttons), qpc);
++        }
+ 
+-            if (IsMotionInputEnabled)
+-            {
+-                PublishMotionSample(qpc, axes, 0, readMotionInputGeneration);
+-            }
++        lock (_wiredHardwareCalibrationGate)
++        {
++            _wiredHardwareCalibrationCapture?.AddSample(qpc, axes);
++        }
++
++        if (IsMotionInputEnabled)
++        {
++            PublishMotionSample(qpc, axes, 0, readMotionInputGeneration);
+         }
+     }
+ 
+diff --git a/src/D10Motion.Core/P0U/SwitchProHidTransport.cs b/src/D10Motion.Core/P0U/SwitchProHidTransport.cs
+new file mode 100644
+index 0000000..ee86ed6
+--- /dev/null
++++ b/src/D10Motion.Core/P0U/SwitchProHidTransport.cs
+@@ -0,0 +1,493 @@
++// Part of PadLab. Copyright (C) 2026 Murphy605 (original PadLab portions).
++// SPDX-License-Identifier: GPL-3.0-only
++// See LICENSE.txt and COPYRIGHT.txt; third-party notices remain applicable.
++
++using System.Diagnostics;
++using System.Runtime.InteropServices;
++using Microsoft.Win32.SafeHandles;
++
++namespace D10Motion.Core.P0U;
++
++/// <summary>
++/// HID transport for a D10 running in Switch (Nintendo Pro Controller, 057E:2009) mode, over
++/// USB or Bluetooth. No driver change is needed: the inbox HID driver is used as-is.
++/// </summary>
++internal sealed class SwitchProHidTransport : IDisposable
++{
++    internal const string UsbPathFragment = "vid_057e&pid_2009";
++    internal const string BluetoothPathFragment = "vid&0002057e_pid&2009";
++
++    private const int ReadBufferLength = 362;
++    private static readonly Guid FallbackHidGuid = new("4D1E55B2-F16F-11CF-88CB-001111000030");
++
++    private readonly FileStream _stream;
++    private readonly int _outputReportLength;
++    private readonly object _writeGate = new();
++    private readonly Action<string> _log;
++    private readonly byte[] _readBuffer;
++    private readonly Timer _rumbleRefresh;
++    private byte _packetCounter;
++    private byte[] _currentRumble = { 0x00, 0x01, 0x40, 0x40, 0x00, 0x01, 0x40, 0x40 };
++    private bool _rumbleActive;
++    private Task<int>? _pendingRead;
++    private bool _disposed;
++
++    private SwitchProHidTransport(FileStream stream, int outputReportLength, int inputReportLength, string devicePath, bool bluetooth, Action<string> log)
++    {
++        _stream = stream;
++        _outputReportLength = Math.Max(outputReportLength, 49);
++        _readBuffer = new byte[Math.Max(inputReportLength, ReadBufferLength)];
++        DevicePath = devicePath;
++        IsBluetooth = bluetooth;
++        InstanceId = InstanceIdFromPath(devicePath);
++        _log = log;
++        _rumbleRefresh = new Timer(_ => RefreshRumble(), null, Timeout.Infinite, Timeout.Infinite);
++    }
++
++    internal string DevicePath { get; }
++    internal string InstanceId { get; }
++    internal bool IsBluetooth { get; }
++    internal SwitchStickCalibration LeftStick { get; private set; } = SwitchStickCalibration.Default;
++    internal SwitchStickCalibration RightStick { get; private set; } = SwitchStickCalibration.Default;
++
++    internal static IReadOnlyList<string> EnumeratePaths()
++    {
++        var result = new List<string>();
++        Guid guid;
++        try
++        {
++            HidD_GetHidGuid(out guid);
++        }
++        catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException)
++        {
++            guid = FallbackHidGuid;
++        }
++
++        IntPtr set = SetupDiGetClassDevsW(ref guid, IntPtr.Zero, IntPtr.Zero, DigcfPresent | DigcfDeviceInterface);
++        if (set == new IntPtr(-1))
++        {
++            return result;
++        }
++
++        try
++        {
++            for (int index = 0; ; index++)
++            {
++                var data = new SpDeviceInterfaceData { cbSize = Marshal.SizeOf<SpDeviceInterfaceData>() };
++                if (!SetupDiEnumDeviceInterfaces(set, IntPtr.Zero, ref guid, index, ref data))
++                {
++                    break;
++                }
++
++                _ = SetupDiGetDeviceInterfaceDetailW(set, ref data, IntPtr.Zero, 0, out int required, IntPtr.Zero);
++                if (required <= 0)
++                {
++                    continue;
++                }
++
++                IntPtr detail = Marshal.AllocHGlobal(required);
++                try
++                {
++                    Marshal.WriteInt32(detail, IntPtr.Size == 8 ? 8 : 6);
++                    if (!SetupDiGetDeviceInterfaceDetailW(set, ref data, detail, required, out _, IntPtr.Zero))
++                    {
++                        continue;
++                    }
++
++                    string path = Marshal.PtrToStringUni(IntPtr.Add(detail, 4)) ?? string.Empty;
++                    if (path.Contains(UsbPathFragment, StringComparison.OrdinalIgnoreCase) ||
++                        path.Contains(BluetoothPathFragment, StringComparison.OrdinalIgnoreCase))
++                    {
++                        result.Add(path);
++                    }
++                }
++                finally
++                {
++                    Marshal.FreeHGlobal(detail);
++                }
++            }
++        }
++        finally
++        {
++            _ = SetupDiDestroyDeviceInfoList(set);
++        }
++
++        return result;
++    }
++
++    internal static SwitchProHidTransport Open(string path, Action<string> log)
++    {
++        SafeFileHandle handle = CreateFileW(path, GenericRead | GenericWrite, FileShareRead | FileShareWrite, IntPtr.Zero, OpenExisting, FileFlagOverlapped, IntPtr.Zero);
++        if (handle.IsInvalid)
++        {
++            int error = Marshal.GetLastWin32Error();
++            handle.Dispose();
++            throw new IOException($"Switch Pro HID open failed: {error} {NativeMethods.ErrorMessage(error)}");
++        }
++
++        int outputLength = 64;
++        int inputLength = 64;
++        if (HidD_GetPreparsedData(handle, out IntPtr preparsed))
++        {
++            try
++            {
++                if (HidP_GetCaps(preparsed, out HidpCaps caps) == HidpStatusSuccess)
++                {
++                    outputLength = caps.OutputReportByteLength > 0 ? caps.OutputReportByteLength : outputLength;
++                    inputLength = caps.InputReportByteLength > 0 ? caps.InputReportByteLength : inputLength;
++                }
++            }
++            finally
++            {
++                _ = HidD_FreePreparsedData(preparsed);
++            }
++        }
++
++        bool bluetooth = path.Contains(BluetoothPathFragment, StringComparison.OrdinalIgnoreCase);
++        var stream = new FileStream(handle, FileAccess.ReadWrite, 1, isAsync: true);
++        var transport = new SwitchProHidTransport(stream, outputLength, inputLength, path, bluetooth, log);
++        try
++        {
++            transport.Initialize();
++            return transport;
++        }
++        catch
++        {
++            transport.Dispose();
++            throw;
++        }
++    }
++
++    private void Initialize()
++    {
++        if (!IsBluetooth)
++        {
++            // USB: handshake, then keep the link on USB HID (no Bluetooth fallback timeout).
++            _ = UsbCommand(0x02, expectReply: true);
++            _ = UsbCommand(0x04, expectReply: false);
++        }
++
++        bool imu = Subcommand(0x40, new byte[] { 0x01 }, out _);
++        bool fullMode = Subcommand(0x03, new byte[] { 0x30 }, out _);
++        bool vibration = Subcommand(0x48, new byte[] { 0x01 }, out _);
++
++        if (SpiRead(0x603D, 9, out byte[] leftData))
++        {
++            SwitchStickCalibration value = SwitchStickCalibration.DecodeLeft(leftData);
++            LeftStick = value.IsPlausible ? value : SwitchStickCalibration.Default;
++        }
++
++        if (SpiRead(0x6046, 9, out byte[] rightData))
++        {
++            SwitchStickCalibration value = SwitchStickCalibration.DecodeRight(rightData);
++            RightStick = value.IsPlausible ? value : SwitchStickCalibration.Default;
++        }
++
++        _log(
++            $"Switch Pro HID initialized ({(IsBluetooth ? "Bluetooth" : "USB")}): IMU={(imu ? "ack" : "no-ack")}, " +
++            $"fullReport={(fullMode ? "ack" : "no-ack")}, vibration={(vibration ? "ack" : "no-ack")}, " +
++            $"leftStick={LeftStick}, rightStick={RightStick}, outputReport={_outputReportLength}.");
++
++        // Full-mode reports must actually arrive; otherwise the device is not usable.
++        var stopwatch = Stopwatch.StartNew();
++        byte[] buffer = new byte[_readBuffer.Length];
++        while (stopwatch.ElapsedMilliseconds < 1500)
++        {
++            int length = ReadReport(buffer, 300);
++            if (length > 0 && buffer[0] == SwitchProReportParser.FullReportId)
++            {
++                return;
++            }
++        }
++
++        throw new IOException("Switch Pro controller did not deliver full input reports (0x30) after initialization.");
++    }
++
++    /// <summary>Reads one input report. Returns 0 on timeout; throws IOException when the device is gone.</summary>
++    internal int ReadReport(byte[] destination, int timeoutMs)
++    {
++        ObjectDisposedException.ThrowIf(_disposed, this);
++        _pendingRead ??= _stream.ReadAsync(_readBuffer, 0, _readBuffer.Length);
++        try
++        {
++            if (!_pendingRead.Wait(timeoutMs))
++            {
++                return 0;
++            }
++        }
++        catch (AggregateException ex) when (ex.InnerException is not null)
++        {
++            _pendingRead = null;
++            throw ex.InnerException is IOException io ? io : new IOException(ex.InnerException.Message, ex.InnerException);
++        }
++
++        int length = _pendingRead.Result;
++        _pendingRead = null;
++        int copied = Math.Min(length, destination.Length);
++        Array.Copy(_readBuffer, destination, copied);
++        return copied;
++    }
++
++    /// <summary>Accepts the validated 8-byte Xbox 360 rumble packet (00 08 00 large small 00 00 00).</summary>
++    internal void SetRumbleFromXbox(byte largeMotor, byte smallMotor)
++    {
++        byte[] data = new byte[8];
++        SwitchProReportParser.EncodeRumbleSide(data.AsSpan(0, 4), largeMotor / 255.0, smallMotor / 255.0);
++        SwitchProReportParser.EncodeRumbleSide(data.AsSpan(4, 4), largeMotor / 255.0, smallMotor / 255.0);
++        bool active = largeMotor != 0 || smallMotor != 0;
++        lock (_writeGate)
++        {
++            _currentRumble = data;
++            _rumbleActive = active;
++        }
++
++        WriteRumbleOnly();
++        // The Pro Controller stops rumbling unless the state is refreshed periodically.
++        _rumbleRefresh.Change(active ? 40 : Timeout.Infinite, active ? 40 : Timeout.Infinite);
++    }
++
++    internal void CancelPendingIo()
++    {
++        try
++        {
++            _ = CancelIoEx(_stream.SafeFileHandle, IntPtr.Zero);
++        }
++        catch (ObjectDisposedException)
++        {
++        }
++    }
++
++    private void RefreshRumble()
++    {
++        try
++        {
++            bool active;
++            lock (_writeGate)
++            {
++                active = _rumbleActive;
++            }
++
++            if (active && !_disposed)
++            {
++                WriteRumbleOnly();
++            }
++        }
++        catch (Exception ex)
++        {
++            _log("Switch Pro rumble refresh failed: " + ex.Message);
++        }
++    }
++
++    private void WriteRumbleOnly()
++    {
++        lock (_writeGate)
++        {
++            byte[] report = new byte[_outputReportLength];
++            report[0] = 0x10;
++            report[1] = NextCounter();
++            Array.Copy(_currentRumble, 0, report, 2, 8);
++            Write(report);
++        }
++    }
++
++    private bool UsbCommand(byte command, bool expectReply)
++    {
++        lock (_writeGate)
++        {
++            byte[] report = new byte[_outputReportLength];
++            report[0] = 0x80;
++            report[1] = command;
++            Write(report);
++        }
++
++        return !expectReply || WaitForReport(r => r[0] == 0x81 && r[1] == command, 1000, out _);
++    }
++
++    private bool Subcommand(byte subcommand, byte[] arguments, out byte[] reply)
++    {
++        lock (_writeGate)
++        {
++            byte[] report = new byte[_outputReportLength];
++            report[0] = 0x01;
++            report[1] = NextCounter();
++            Array.Copy(_currentRumble, 0, report, 2, 8);
++            report[10] = subcommand;
++            Array.Copy(arguments, 0, report, 11, arguments.Length);
++            Write(report);
++        }
++
++        return WaitForReport(r => r[0] == 0x21 && r[14] == subcommand, 1000, out reply);
++    }
++
++    private bool SpiRead(uint address, byte size, out byte[] data)
++    {
++        data = Array.Empty<byte>();
++        byte[] args =
++        {
++            (byte)(address & 0xFF), (byte)((address >> 8) & 0xFF),
++            (byte)((address >> 16) & 0xFF), (byte)((address >> 24) & 0xFF), size
++        };
++        if (!Subcommand(0x10, args, out byte[] reply) || reply.Length < 20 + size)
++        {
++            return false;
++        }
++
++        uint replyAddress = (uint)(reply[15] | (reply[16] << 8) | (reply[17] << 16) | (reply[18] << 24));
++        if (replyAddress != address)
++        {
++            return false;
++        }
++
++        data = reply.AsSpan(20, size).ToArray();
++        return true;
++    }
++
++    private bool WaitForReport(Func<byte[], bool> predicate, int timeoutMs, out byte[] report)
++    {
++        var stopwatch = Stopwatch.StartNew();
++        byte[] buffer = new byte[_readBuffer.Length];
++        while (stopwatch.ElapsedMilliseconds < timeoutMs)
++        {
++            int length = ReadReport(buffer, 100);
++            if (length >= 20 && predicate(buffer))
++            {
++                report = buffer.AsSpan(0, length).ToArray();
++                return true;
++            }
++        }
++
++        report = Array.Empty<byte>();
++        return false;
++    }
++
++    private byte NextCounter()
++    {
++        byte value = _packetCounter;
++        _packetCounter = (byte)((_packetCounter + 1) & 0x0F);
++        return value;
++    }
++
++    private void Write(byte[] report)
++    {
++        ObjectDisposedException.ThrowIf(_disposed, this);
++        if (!_stream.WriteAsync(report, 0, report.Length).Wait(1000))
++        {
++            throw new IOException("Switch Pro HID write timed out.");
++        }
++    }
++
++    private static string InstanceIdFromPath(string path)
++    {
++        // \\?\hid#vid_057e&pid_2009#6&b28e640&0&0000#{guid} -> HID\VID_057E&PID_2009\6&B28E640&0&0000
++        string[] parts = path.Split('#');
++        return parts.Length >= 3
++            ? $"HID\\{parts[1].ToUpperInvariant()}\\{parts[2].ToUpperInvariant()}"
++            : path;
++    }
++
++    public void Dispose()
++    {
++        if (_disposed)
++        {
++            return;
++        }
++
++        _rumbleRefresh.Change(Timeout.Infinite, Timeout.Infinite);
++        try
++        {
++            lock (_writeGate)
++            {
++                _currentRumble = new byte[] { 0x00, 0x01, 0x40, 0x40, 0x00, 0x01, 0x40, 0x40 };
++                _rumbleActive = false;
++            }
++
++            WriteRumbleOnly();
++        }
++        catch
++        {
++            // Best effort: the device may already be gone.
++        }
++
++        _disposed = true;
++        _rumbleRefresh.Dispose();
++        CancelPendingIo();
++        _stream.Dispose();
++    }
++
++    private const uint DigcfPresent = 0x00000002;
++    private const uint DigcfDeviceInterface = 0x00000010;
++    private const uint GenericRead = 0x80000000;
++    private const uint GenericWrite = 0x40000000;
++    private const uint FileShareRead = 0x00000001;
++    private const uint FileShareWrite = 0x00000002;
++    private const uint OpenExisting = 3;
++    private const uint FileFlagOverlapped = 0x40000000;
++    private const int HidpStatusSuccess = 0x00110000;
++
++    [StructLayout(LayoutKind.Sequential)]
++    private struct SpDeviceInterfaceData
++    {
++        internal int cbSize;
++        internal Guid InterfaceClassGuid;
++        internal int Flags;
++        internal IntPtr Reserved;
++    }
++
++    [StructLayout(LayoutKind.Sequential)]
++    private struct HidpCaps
++    {
++        internal ushort Usage;
++        internal ushort UsagePage;
++        internal ushort InputReportByteLength;
++        internal ushort OutputReportByteLength;
++        internal ushort FeatureReportByteLength;
++        [MarshalAs(UnmanagedType.ByValArray, SizeConst = 17)]
++        internal ushort[] Reserved;
++        internal ushort NumberLinkCollectionNodes;
++        internal ushort NumberInputButtonCaps;
++        internal ushort NumberInputValueCaps;
++        internal ushort NumberInputDataIndices;
++        internal ushort NumberOutputButtonCaps;
++        internal ushort NumberOutputValueCaps;
++        internal ushort NumberOutputDataIndices;
++        internal ushort NumberFeatureButtonCaps;
++        internal ushort NumberFeatureValueCaps;
++        internal ushort NumberFeatureDataIndices;
++    }
++
++    [DllImport("hid.dll")]
++    private static extern void HidD_GetHidGuid(out Guid hidGuid);
++
++    [DllImport("hid.dll", SetLastError = true)]
++    [return: MarshalAs(UnmanagedType.U1)]
++    private static extern bool HidD_GetPreparsedData(SafeFileHandle device, out IntPtr preparsedData);
++
++    [DllImport("hid.dll")]
++    [return: MarshalAs(UnmanagedType.U1)]
++    private static extern bool HidD_FreePreparsedData(IntPtr preparsedData);
++
++    [DllImport("hid.dll")]
++    private static extern int HidP_GetCaps(IntPtr preparsedData, out HidpCaps capabilities);
++
++    [DllImport("setupapi.dll", SetLastError = true)]
++    private static extern IntPtr SetupDiGetClassDevsW(ref Guid classGuid, IntPtr enumerator, IntPtr hwndParent, uint flags);
++
++    [DllImport("setupapi.dll", SetLastError = true)]
++    [return: MarshalAs(UnmanagedType.Bool)]
++    private static extern bool SetupDiEnumDeviceInterfaces(IntPtr set, IntPtr devInfo, ref Guid guid, int index, ref SpDeviceInterfaceData data);
++
++    [DllImport("setupapi.dll", SetLastError = true, CharSet = CharSet.Unicode)]
++    [return: MarshalAs(UnmanagedType.Bool)]
++    private static extern bool SetupDiGetDeviceInterfaceDetailW(IntPtr set, ref SpDeviceInterfaceData data, IntPtr detail, int detailSize, out int requiredSize, IntPtr devInfo);
++
++    [DllImport("setupapi.dll")]
++    [return: MarshalAs(UnmanagedType.Bool)]
++    private static extern bool SetupDiDestroyDeviceInfoList(IntPtr set);
++
++    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
++    private static extern SafeFileHandle CreateFileW(string name, uint access, uint share, IntPtr security, uint creation, uint flags, IntPtr template);
++
++    [DllImport("kernel32.dll", SetLastError = true)]
++    [return: MarshalAs(UnmanagedType.Bool)]
++    private static extern bool CancelIoEx(SafeFileHandle handle, IntPtr overlapped);
++}
+diff --git a/src/D10Motion.Core/P0U/SwitchProReportParser.cs b/src/D10Motion.Core/P0U/SwitchProReportParser.cs
+new file mode 100644
+index 0000000..d5d79bd
+--- /dev/null
++++ b/src/D10Motion.Core/P0U/SwitchProReportParser.cs
+@@ -0,0 +1,231 @@
++// Part of PadLab. Copyright (C) 2026 Murphy605 (original PadLab portions).
++// SPDX-License-Identifier: GPL-3.0-only
++// See LICENSE.txt and COPYRIGHT.txt; third-party notices remain applicable.
++
++using System.Buffers.Binary;
++
++namespace D10Motion.Core.P0U;
++
++/// <summary>
++/// Calibration for one 12-bit Switch stick axis pair (center and reach above/below center).
++/// </summary>
++internal readonly record struct SwitchStickCalibration(
++    int CenterX,
++    int CenterY,
++    int AboveX,
++    int AboveY,
++    int BelowX,
++    int BelowY)
++{
++    // Used when the controller does not answer the SPI calibration read.
++    internal static SwitchStickCalibration Default => new(2048, 2048, 1500, 1500, 1500, 1500);
++
++    internal bool IsPlausible =>
++        CenterX is > 1000 and < 3100 && CenterY is > 1000 and < 3100 &&
++        AboveX is > 300 and < 2100 && AboveY is > 300 and < 2100 &&
++        BelowX is > 300 and < 2100 && BelowY is > 300 and < 2100;
++
++    /// <summary>Factory left stick (SPI 0x603D): max-above, center, min-below.</summary>
++    internal static SwitchStickCalibration DecodeLeft(ReadOnlySpan<byte> d)
++    {
++        (int ax, int ay) = Decode12(d, 0);
++        (int cx, int cy) = Decode12(d, 3);
++        (int bx, int by) = Decode12(d, 6);
++        return new SwitchStickCalibration(cx, cy, ax, ay, bx, by);
++    }
++
++    /// <summary>Factory right stick (SPI 0x6046): center, min-below, max-above.</summary>
++    internal static SwitchStickCalibration DecodeRight(ReadOnlySpan<byte> d)
++    {
++        (int cx, int cy) = Decode12(d, 0);
++        (int bx, int by) = Decode12(d, 3);
++        (int ax, int ay) = Decode12(d, 6);
++        return new SwitchStickCalibration(cx, cy, ax, ay, bx, by);
++    }
++
++    internal static (int X, int Y) Decode12(ReadOnlySpan<byte> d, int offset) =>
++        (d[offset] | ((d[offset + 1] & 0x0F) << 8), (d[offset + 1] >> 4) | (d[offset + 2] << 4));
++
++    internal short NormalizeX(int raw) => Normalize(raw, CenterX, AboveX, BelowX);
++
++    internal short NormalizeY(int raw) => Normalize(raw, CenterY, AboveY, BelowY);
++
++    private static short Normalize(int raw, int center, int above, int below)
++    {
++        double delta = raw - center;
++        double value = delta >= 0 ? delta / above : delta / below;
++        return (short)Math.Clamp((int)Math.Round(value * 32767.0), -32767, 32767);
++    }
++}
++
++/// <summary>
++/// Parses Nintendo Switch Pro Controller standard full input reports (0x30) into the
++/// D10 gamepad/motion model used by the rest of PadLab.
++/// </summary>
++internal static class SwitchProReportParser
++{
++    internal const byte FullReportId = 0x30;
++    internal const int FullReportMinimumLength = 49;
++
++    // Pro Controller IMU: accelerometer 4096 counts/g (±8 g), gyroscope ~14.2857 counts/(°/s) (±2000 °/s).
++    internal const double ProAccelCountsPerG = 4096.0;
++    internal const double ProGyroCountsPerDps = 13371.0 / 936.0;
++
++    // The motion pipeline is tuned for D10 wired raw units: gyroscope 16 counts/(°/s)
++    // (MotionProfile.GyroCountsPerDps) and an accelerometer whose default profile model is
++    // (raw - AccelOffset) / AccelScale. Samples are re-expressed in those units so the
++    // existing wired calibration and steering/mouse math apply unchanged.
++    internal const double D10GyroCountsPerDps = 16.0;
++
++    internal readonly record struct AccelModel(
++        double OffsetX, double OffsetY, double OffsetZ,
++        double ScaleX, double ScaleY, double ScaleZ);
++
++    internal static bool TryParse(
++        ReadOnlySpan<byte> report,
++        SwitchStickCalibration left,
++        SwitchStickCalibration right,
++        AccelModel accelModel,
++        out D10GamepadState state,
++        out MotionAxes motion,
++        out bool captureButton,
++        out string? error)
++    {
++        state = default;
++        motion = default;
++        captureButton = false;
++        error = null;
++        if (report.Length < FullReportMinimumLength)
++        {
++            error = $"Switch Pro report too short: {report.Length}";
++            return false;
++        }
++
++        if (report[0] != FullReportId)
++        {
++            error = $"Unexpected Switch Pro report id 0x{report[0]:X2}";
++            return false;
++        }
++
++        byte rightButtons = report[3];
++        byte sharedButtons = report[4];
++        byte leftButtons = report[5];
++
++        // Positional mapping (bottom face button = Xbox A), as the D10 is labelled Xbox-style.
++        ushort buttons = 0;
++        if ((leftButtons & 0x02) != 0) buttons |= 0x0001; // D-pad up
++        if ((leftButtons & 0x01) != 0) buttons |= 0x0002; // D-pad down
++        if ((leftButtons & 0x08) != 0) buttons |= 0x0004; // D-pad left
++        if ((leftButtons & 0x04) != 0) buttons |= 0x0008; // D-pad right
++        if ((sharedButtons & 0x02) != 0) buttons |= 0x0010; // Plus -> Start
++        if ((sharedButtons & 0x01) != 0) buttons |= 0x0020; // Minus -> Back
++        if ((sharedButtons & 0x08) != 0) buttons |= 0x0040; // L stick click
++        if ((sharedButtons & 0x04) != 0) buttons |= 0x0080; // R stick click
++        if ((leftButtons & 0x40) != 0) buttons |= 0x0100; // L -> LB
++        if ((rightButtons & 0x40) != 0) buttons |= 0x0200; // R -> RB
++        if ((sharedButtons & 0x10) != 0) buttons |= 0x0400; // Home -> Guide
++        if ((rightButtons & 0x04) != 0) buttons |= 0x1000; // B (bottom) -> A
++        if ((rightButtons & 0x08) != 0) buttons |= 0x2000; // A (right) -> B
++        if ((rightButtons & 0x01) != 0) buttons |= 0x4000; // Y (left) -> X
++        if ((rightButtons & 0x02) != 0) buttons |= 0x8000; // X (top) -> Y
++        captureButton = (sharedButtons & 0x20) != 0;
++
++        (int lx, int ly) = SwitchStickCalibration.Decode12(report, 6);
++        (int rx, int ry) = SwitchStickCalibration.Decode12(report, 9);
++
++        state = new D10GamepadState(
++            buttons,
++            (leftButtons & 0x80) != 0 ? (byte)255 : (byte)0,
++            (rightButtons & 0x80) != 0 ? (byte)255 : (byte)0,
++            left.NormalizeX(lx),
++            left.NormalizeY(ly),
++            right.NormalizeX(rx),
++            right.NormalizeY(ry));
++
++        // Three IMU frames per report; average them into one sample so the consumer keeps a
++        // single, monotonic timestamp per report (the motion math rejects zero intervals).
++        double ax = 0, ay = 0, az = 0, gx = 0, gy = 0, gz = 0;
++        for (int frame = 0; frame < 3; frame++)
++        {
++            int o = 13 + (frame * 12);
++            ax += BinaryPrimitives.ReadInt16LittleEndian(report.Slice(o, 2));
++            ay += BinaryPrimitives.ReadInt16LittleEndian(report.Slice(o + 2, 2));
++            az += BinaryPrimitives.ReadInt16LittleEndian(report.Slice(o + 4, 2));
++            gx += BinaryPrimitives.ReadInt16LittleEndian(report.Slice(o + 6, 2));
++            gy += BinaryPrimitives.ReadInt16LittleEndian(report.Slice(o + 8, 2));
++            gz += BinaryPrimitives.ReadInt16LittleEndian(report.Slice(o + 10, 2));
++        }
++
++        ax /= 3; ay /= 3; az /= 3; gx /= 3; gy /= 3; gz /= 3;
++
++        // Pro frame: +X toward the triggers, +Y left, +Z up. D10 frame: +X right, +Y up
++        // (face normal), +Z toward the player. Both are right-handed:
++        // D10.X = -Pro.Y, D10.Y = Pro.Z, D10.Z = -Pro.X (same transform for accel and gyro).
++        double accelXg = -ay / ProAccelCountsPerG;
++        double accelYg = az / ProAccelCountsPerG;
++        double accelZg = -ax / ProAccelCountsPerG;
++        double gyroScale = D10GyroCountsPerDps / ProGyroCountsPerDps;
++
++        motion = new MotionAxes(
++            ToShort(accelModel.OffsetX + (accelXg * accelModel.ScaleX)),
++            ToShort(accelModel.OffsetY + (accelYg * accelModel.ScaleY)),
++            ToShort(accelModel.OffsetZ + (accelZg * accelModel.ScaleZ)),
++            ToShort(-gy * gyroScale),
++            ToShort(gz * gyroScale),
++            ToShort(-gx * gyroScale),
++            new D10SpecialButtons(captureButton, false, false, false, false, false, false)
++                .WithDirections(buttons));
++        return true;
++    }
++
++    private static short ToShort(double value) =>
++        (short)Math.Clamp((int)Math.Round(value), short.MinValue, short.MaxValue);
++
++    /// <summary>
++    /// Encodes one Switch HD-rumble side (4 bytes) from 0..1 amplitudes for the low (160 Hz)
++    /// and high (320 Hz) bands, following the published Switch rumble encoding.
++    /// </summary>
++    internal static void EncodeRumbleSide(Span<byte> destination, double lowAmplitude, double highAmplitude)
++    {
++        const double lowFrequency = 160.0;
++        const double highFrequency = 320.0;
++        int lowEncoded = EncodeAmplitude(lowAmplitude);
++        int highEncoded = EncodeAmplitude(highAmplitude);
++        if (lowEncoded == 0 && highEncoded == 0)
++        {
++            destination[0] = 0x00;
++            destination[1] = 0x01;
++            destination[2] = 0x40;
++            destination[3] = 0x40;
++            return;
++        }
++
++        int hf = (EncodeFrequency(highFrequency) - 0x60) * 4;
++        int lf = EncodeFrequency(lowFrequency) - 0x40;
++        int hfAmp = highEncoded * 2;
++        int lfAmp = (lowEncoded / 2) + 64;
++        destination[0] = (byte)(hf & 0xFF);
++        destination[1] = (byte)(hfAmp + ((hf >> 8) & 0xFF));
++        destination[2] = (byte)(lf + ((lfAmp >> 8) & 0xFF));
++        destination[3] = (byte)(lfAmp & 0xFF);
++    }
++
++    private static int EncodeFrequency(double frequency) =>
++        (int)Math.Round(Math.Log2(frequency / 10.0) * 32.0);
++
++    private static int EncodeAmplitude(double amplitude)
++    {
++        double a = Math.Clamp(amplitude, 0.0, 1.0);
++        if (a <= 0.0)
++        {
++            return 0;
++        }
++
++        double encoded = a > 0.23
++            ? Math.Log2(a * 8.7) * 32.0
++            : a > 0.12
++                ? Math.Log2(a * 17.0) * 16.0
++                : ((Math.Log2(a) * 32.0) - 96.0) / (4.0 - (2.0 * a));
++        return Math.Clamp((int)Math.Round(encoded), 0, 100);
++    }
++}
+diff --git a/src/D10Motion.Core/P0U/WinUsbDevice.cs b/src/D10Motion.Core/P0U/WinUsbDevice.cs
+index 5599cd3..bbd5df8 100644
+--- a/src/D10Motion.Core/P0U/WinUsbDevice.cs
++++ b/src/D10Motion.Core/P0U/WinUsbDevice.cs
+@@ -38,12 +38,61 @@ internal sealed class WinUsbDevice : IDisposable
+         Interfaces = interfaces;
+     }
+ 
++    // D10 in Switch (Pro Controller) mode: HID transport presented to the runtime as a wired D10.
++    private WinUsbDevice(SwitchProHidTransport proHid)
++    {
++        _proHid = proHid;
++        _deviceHandle = new SafeFileHandle(IntPtr.Zero, ownsHandle: false);
++        _interfaceHandles = new List<IntPtr>();
++        _defaultInterface = IntPtr.Zero;
++        Path = new DevicePathRecord(Guid.Empty, proHid.DevicePath, proHid.InstanceId);
++        Interfaces = new List<InterfaceRecord>
++        {
++            new(0, 0xFF, 0x5D, 0x01, IntPtr.Zero, new List<PipeRecord>
++            {
++                new(0, 0xFF, 0x5D, 0x01, 0x81, UsbdPipeType.Interrupt, 64, 1, IntPtr.Zero),
++                new(0, 0xFF, 0x5D, 0x01, 0x02, UsbdPipeType.Interrupt, 64, 1, IntPtr.Zero)
++            }),
++            new(2, 0x03, 0x00, 0x00, IntPtr.Zero, new List<PipeRecord>
++            {
++                new(2, 0x03, 0x00, 0x00, 0x83, UsbdPipeType.Interrupt, 64, 1, IntPtr.Zero)
++            })
++        };
++        Kind = D10DeviceKind.WiredUsb;
++    }
++
++    private readonly SwitchProHidTransport? _proHid;
++
+     internal DevicePathRecord Path { get; }
+     internal IReadOnlyList<InterfaceRecord> Interfaces { get; }
+     internal D10DeviceKind Kind { get; private set; }
+-    internal string KindText => Kind == D10DeviceKind.WiredUsb
+-        ? "USB有线 / EP83"
+-        : "2.4G V0.5ae / C0-5A+C0-5C";
++    internal bool IsSwitchProHid => _proHid is not null;
++    internal SwitchProHidTransport SwitchPro => _proHid ?? throw new InvalidOperationException("Not a Switch Pro HID device.");
++    internal string KindText => _proHid is not null
++        ? $"Switch Pro HID ({(_proHid.IsBluetooth ? "Bluetooth" : "USB")}) / IMU 0x30"
++        : Kind == D10DeviceKind.WiredUsb
++            ? "USB有线 / EP83"
++            : "2.4G V0.5ae / C0-5A+C0-5C";
++
++    private static WinUsbDevice? TryOpenSwitchPro(Action<string> log)
++    {
++        IReadOnlyList<string> paths = SwitchProHidTransport.EnumeratePaths();
++        if (paths.Count == 0)
++        {
++            return null;
++        }
++
++        if (paths.Count > 1)
++        {
++            throw new InvalidOperationException(
++                $"Multiple Switch Pro HID controllers were found ({paths.Count}). Leave only one connected.");
++        }
++
++        log($"Trying Switch Pro HID {paths[0]}");
++        SwitchProHidTransport transport = SwitchProHidTransport.Open(paths[0], log);
++        log($"Backend auto-detected: Switch Pro HID ({(transport.IsBluetooth ? "Bluetooth" : "USB")}).");
++        return new WinUsbDevice(transport);
++    }
+ 
+     internal static WinUsbDevice OpenUnique(Action<string> log)
+     {
+@@ -51,9 +100,15 @@ internal sealed class WinUsbDevice : IDisposable
+         IReadOnlyList<DevicePathRecord> candidates = DeviceInterfaceEnumerator.EnumerateD10Paths();
+         if (candidates.Count == 0)
+         {
++            WinUsbDevice? switchPro = TryOpenSwitchPro(log);
++            if (switchPro is not null)
++            {
++                return switchPro;
++            }
++
+             throw new InvalidOperationException(
+                 "No D10 WinUSB path was published. Keep exactly one parent " +
+-                "USB\\VID_045E&PID_028E node bound to WinUSB.");
++                "USB\\VID_045E&PID_028E or USB\\VID_11C0&PID_5506 node bound to WinUSB.");
+         }
+ 
+         var failures = new List<string>();
+@@ -432,6 +487,11 @@ internal sealed class WinUsbDevice : IDisposable
+ 
+     internal byte[] ReadVendorControl(byte request, int length)
+     {
++        if (_proHid is not null)
++        {
++            throw new InvalidOperationException("Vendor control transfers are not available on the Switch Pro HID backend.");
++        }
++
+         if (length <= 0 || length > ushort.MaxValue)
+         {
+             throw new ArgumentOutOfRangeException(nameof(length));
+@@ -486,6 +546,13 @@ internal sealed class WinUsbDevice : IDisposable
+                 nameof(payload));
+         }
+ 
++        if (_proHid is not null)
++        {
++            ThrowIfDisposed();
++            _proHid.SetRumbleFromXbox(payload[3], payload[4]);
++            return;
++        }
++
+         PipeRecord pipe = GetEp02OutputPipe();
+         lock (_writeGate)
+         {
+@@ -513,6 +580,12 @@ internal sealed class WinUsbDevice : IDisposable
+ 
+     internal void AbortPipe(PipeRecord pipe)
+     {
++        if (_proHid is not null)
++        {
++            _proHid.CancelPendingIo();
++            return;
++        }
++
+         _ = NativeMethods.WinUsb_AbortPipe(pipe.InterfaceHandle, pipe.PipeId);
+         _ = NativeMethods.CancelIoEx(_deviceHandle, IntPtr.Zero);
+     }
+@@ -520,6 +593,12 @@ internal sealed class WinUsbDevice : IDisposable
+     internal bool TryResetPipe(PipeRecord pipe, out int errorCode)
+     {
+         ThrowIfDisposed();
++        if (_proHid is not null)
++        {
++            errorCode = 0;
++            return true;
++        }
++
+         if (NativeMethods.WinUsb_ResetPipe(pipe.InterfaceHandle, pipe.PipeId))
+         {
+             errorCode = 0;
+@@ -532,6 +611,12 @@ internal sealed class WinUsbDevice : IDisposable
+ 
+     internal void CancelAllIo()
+     {
++        if (_proHid is not null)
++        {
++            _proHid.CancelPendingIo();
++            return;
++        }
++
+         _ = NativeMethods.CancelIoEx(_deviceHandle, IntPtr.Zero);
+     }
+ 
+@@ -587,6 +672,12 @@ internal sealed class WinUsbDevice : IDisposable
+         }
+ 
+         _disposed = true;
++        if (_proHid is not null)
++        {
++            _proHid.Dispose();
++            return;
++        }
++
+         foreach (PipeRecord pipe in Interfaces.SelectMany(x => x.Pipes).Where(x => x.IsIn))
+         {
+             _ = NativeMethods.WinUsb_AbortPipe(pipe.InterfaceHandle, pipe.PipeId);
+diff --git a/src/PadLab.V5.Core/CompatibilityProbe.cs b/src/PadLab.V5.Core/CompatibilityProbe.cs
+index 8be5e17..e45a9bc 100644
+--- a/src/PadLab.V5.Core/CompatibilityProbe.cs
++++ b/src/PadLab.V5.Core/CompatibilityProbe.cs
+@@ -8,6 +8,9 @@ public static class CompatibilityProbe
+ {
+     private static readonly byte[] D10Header = { 0x04, 0x1B, 0x74, 0x06 };
+ 
++    // 11C0:5506 D10 revision: 64-byte EP83 gamepad report (sticks/buttons/triggers), no IMU payload.
++    private static readonly byte[] D10CompositeHeader = { 0x04, 0x11 };
++
+     public static CompatibilityResult ProbeExact(string instanceId)
+     {
+         ArgumentException.ThrowIfNullOrWhiteSpace(instanceId);
+@@ -59,7 +62,12 @@ public static class CompatibilityProbe
+ 
+             receivedNonzero++;
+             ReadOnlySpan<byte> actual = report.AsSpan(0, checked((int)transferred));
+-            if (actual.Length == 64 && actual.Slice(0, 4).SequenceEqual(D10Header))
++            bool compositeRevision = device.Path.InstanceId.StartsWith(
++                D10UsbIdentity.CompositeHardwareId + "\\",
++                StringComparison.OrdinalIgnoreCase);
++            if (actual.Length == 64 &&
++                (actual.Slice(0, 4).SequenceEqual(D10Header) ||
++                 (compositeRevision && actual.Slice(0, 2).SequenceEqual(D10CompositeHeader))))
+             {
+                 return new CompatibilityResult(
+                     CompatibilityStatus.CompatibleWired,
+diff --git a/src/PadLab.V5.Core/DeviceObserver.cs b/src/PadLab.V5.Core/DeviceObserver.cs
+index 44e42ab..69760f5 100644
+--- a/src/PadLab.V5.Core/DeviceObserver.cs
++++ b/src/PadLab.V5.Core/DeviceObserver.cs
+@@ -104,18 +104,14 @@ public static class DeviceObserver
+ 
+         string infLeaf = Path.GetFileName(target.DriverInfPath ?? string.Empty);
+         bool healthy = target.ProblemCode == 0;
+-        bool hasExactHardwareId = target.HardwareIds.Any(x =>
+-            x.Equals("USB\\VID_045E&PID_028E", StringComparison.OrdinalIgnoreCase));
++        bool hasExactHardwareId = D10UsbIdentity.HasSupportedHardwareId(target.HardwareIds);
+         if (target.ProblemCode == 28 && hasExactHardwareId)
+         {
+             return new RawDeviceState(RawDeviceMode.DriverMissing, target,
+                 "Windows Code 28: driver not installed.", string.Empty);
+         }
+ 
+-        bool officialInf = Regex.IsMatch(
+-            infLeaf,
+-            @"^(xbox_360.*controller.*|xusb22)\.inf$",
+-            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
++        bool officialInf = D10UsbIdentity.IsOfficialInfLeaf(infLeaf, target.HardwareIds);
+         bool officialBinding = healthy && hasExactHardwareId && officialInf;
+ 
+         if (officialBinding && !target.HasP0UInterface)
+diff --git a/src/PadLab.V5.Core/DriverMutation.cs b/src/PadLab.V5.Core/DriverMutation.cs
+index 3f9b30a..e8e3322 100644
+--- a/src/PadLab.V5.Core/DriverMutation.cs
++++ b/src/PadLab.V5.Core/DriverMutation.cs
+@@ -48,7 +48,7 @@ public static class DeviceMutationService
+ 
+         if (!V5InstanceId.IsTopLevelCandidate(targetInstanceId))
+         {
+-            return new MutationExecutionResult(WorkerExitCode.InvalidArguments, false, "Worker target is not an exact top-level 045E:028E InstanceId.");
++            return new MutationExecutionResult(WorkerExitCode.InvalidArguments, false, "Worker target is not an exact top-level 045E:028E or 11C0:5506 InstanceId.");
+         }
+ 
+         RawDeviceState admission = DeviceObserver.ReadExactState(targetInstanceId);
+@@ -68,7 +68,7 @@ public static class DeviceMutationService
+             return new MutationExecutionResult(
+                 WorkerExitCode.StateNotAdmitted,
+                 false,
+-                "Exact target does not expose the required USB\\VID_045E&PID_028E hardware ID; mutation is refused.");
++                "Exact target does not expose a supported D10 hardware ID (USB\\VID_045E&PID_028E or USB\\VID_11C0&PID_5506); mutation is refused.");
+         }
+ 
+         try
+@@ -166,14 +166,7 @@ public static class DeviceMutationService
+     }
+ 
+     private static bool HasExactHardwareId(DeviceCandidate target) =>
+-        target.HardwareIds.Any(x => x.Equals("USB\\VID_045E&PID_028E", StringComparison.OrdinalIgnoreCase));
+-
+-    private static bool IsOfficialInfLeaf(string infLeaf) =>
+-        !string.IsNullOrWhiteSpace(infLeaf) &&
+-        System.Text.RegularExpressions.Regex.IsMatch(
+-            infLeaf,
+-            @"^(xbox_360.*controller.*|xusb22)\.inf$",
+-            System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant);
++        D10UsbIdentity.HasSupportedHardwareId(target.HardwareIds);
+ 
+     private static MutationExecutionResult RestoreOfficial(DeviceCandidate target, RawDeviceState state)
+     {
+@@ -188,13 +181,15 @@ public static class DeviceMutationService
+         bool officialBindingHealthy = target.ProblemCodeKnown &&
+                                       target.ProblemCode == 0 &&
+                                       HasExactHardwareId(target) &&
+-                                      IsOfficialInfLeaf(infLeaf);
++                                      D10UsbIdentity.IsOfficialInfLeaf(infLeaf, target.HardwareIds);
+ 
+         if (!officialBindingHealthy)
+         {
+             try
+             {
+-                string officialInf = DriverPathLocator.FindOfficialXboxInf();
++                string officialInf = D10UsbIdentity.IsComposite(target.HardwareIds)
++                    ? DriverPathLocator.FindOfficialCompositeInf()
++                    : DriverPathLocator.FindOfficialXboxInf();
+                 needReboot = ExactPublishedInfInstaller.Install(target.InstanceId, officialInf);
+             }
+             catch (Exception ex)
+@@ -324,6 +319,25 @@ internal static class DriverPathLocator
+ 
+         throw new FileNotFoundException("A verifiable Windows official Xbox 360 INF for VID_045E&PID_028E was not found.");
+     }
++
++    // The 11C0:5506 D10 revision is a composite device: in official mode Windows binds its parent
++    // node to the inbox USB composite driver (usb.inf, USB\COMPOSITE -> usbccgp), which then
++    // re-creates the IF0 xusb22 and IF1/IF2 HID children.
++    internal static string FindOfficialCompositeInf()
++    {
++        string path = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "INF", "usb.inf");
++        if (File.Exists(path))
++        {
++            string text = File.ReadAllText(path);
++            if (text.Contains("USB\\COMPOSITE", StringComparison.OrdinalIgnoreCase) &&
++                text.Contains("usbccgp", StringComparison.OrdinalIgnoreCase))
++            {
++                return Path.GetFullPath(path);
++            }
++        }
++
++        throw new FileNotFoundException("A verifiable Windows official USB composite INF (usb.inf, USB\\COMPOSITE) was not found.");
++    }
+ }
+ 
+ internal static class P0UInterfaceGuidManager
+diff --git a/src/PadLab.V5.Core/Models.cs b/src/PadLab.V5.Core/Models.cs
+index 5c89ff4..29f2a96 100644
+--- a/src/PadLab.V5.Core/Models.cs
++++ b/src/PadLab.V5.Core/Models.cs
+@@ -9,13 +9,50 @@ namespace PadLab.V5.Core;
+ public static class V5InstanceId
+ {
+     private static readonly Regex CandidatePattern = new(
+-        @"^USB\\VID_045E&PID_028E\\[^\\]+$",
++        @"^USB\\VID_(045E&PID_028E|11C0&PID_5506)\\[^\\]+$",
+         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
+ 
+     public static bool IsTopLevelCandidate(string? instanceId) =>
+         !string.IsNullOrWhiteSpace(instanceId) && CandidatePattern.IsMatch(instanceId);
+ }
+ 
++/// <summary>
++/// USB identities under which a D10 can enumerate.
++/// 045E:028E: original D10 revision; the whole device is bound to xusb22 in official mode.
++/// 11C0:5506: later D10 revision; a usbccgp composite device (IF0 XInput, IF1 HID, IF2 vendor HID/EP83)
++/// whose EP83 report carries buttons/sticks but no IMU data.
++/// </summary>
++public static class D10UsbIdentity
++{
++    public const string ClassicHardwareId = "USB\\VID_045E&PID_028E";
++    public const string CompositeHardwareId = "USB\\VID_11C0&PID_5506";
++
++    private static readonly Regex XboxOfficialInfPattern = new(
++        @"^(xbox_360.*controller.*|xusb22)\.inf$",
++        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
++
++    public static bool HasSupportedHardwareId(IEnumerable<string> hardwareIds) =>
++        hardwareIds.Any(x =>
++            x.Equals(ClassicHardwareId, StringComparison.OrdinalIgnoreCase) ||
++            x.Equals(CompositeHardwareId, StringComparison.OrdinalIgnoreCase));
++
++    public static bool IsComposite(IEnumerable<string> hardwareIds) =>
++        hardwareIds.Any(x => x.Equals(CompositeHardwareId, StringComparison.OrdinalIgnoreCase));
++
++    /// <summary>True when the INF is the Windows official driver for this D10 revision.</summary>
++    public static bool IsOfficialInfLeaf(string? infLeaf, IEnumerable<string> hardwareIds)
++    {
++        if (string.IsNullOrWhiteSpace(infLeaf))
++        {
++            return false;
++        }
++
++        return IsComposite(hardwareIds)
++            ? infLeaf.Equals("usb.inf", StringComparison.OrdinalIgnoreCase)
++            : XboxOfficialInfPattern.IsMatch(infLeaf);
++    }
++}
++
+ public static class V5Constants
+ {
+     public static readonly Guid P0UInterfaceGuid = new("B4A83950-1347-42CE-847E-5543B3718BC8");
+diff --git a/src/PadLab.V5.Core/Persistence.cs b/src/PadLab.V5.Core/Persistence.cs
+index 677f6d6..e2b7de1 100644
+--- a/src/PadLab.V5.Core/Persistence.cs
++++ b/src/PadLab.V5.Core/Persistence.cs
+@@ -82,7 +82,7 @@ public static class VerifiedDeviceStore
+         ArgumentException.ThrowIfNullOrWhiteSpace(instanceId);
+         if (!V5InstanceId.IsTopLevelCandidate(instanceId))
+         {
+-            throw new ArgumentException("Verified InstanceId is not an exact top-level 045E:028E candidate.", nameof(instanceId));
++            throw new ArgumentException("Verified InstanceId is not an exact top-level 045E:028E or 11C0:5506 candidate.", nameof(instanceId));
+         }
+ 
+         LoadResult<VerifiedDeviceStoreDocument> existing = Load();
+diff --git a/src/PadLab.V5.Core/SelfTests.cs b/src/PadLab.V5.Core/SelfTests.cs
+index dd093bb..b5bad1a 100644
+--- a/src/PadLab.V5.Core/SelfTests.cs
++++ b/src/PadLab.V5.Core/SelfTests.cs
+@@ -33,6 +33,25 @@ public static class CoreSelfTests
+         Require(!V5InstanceId.IsTopLevelCandidate(@"USB\VID_045E&PID_028E&IG_99\ABC123"), "IG child rejected");
+         Require(!V5InstanceId.IsTopLevelCandidate(@"HID\VID_045E&PID_028E\ABC123"), "non-USB candidate rejected");
+         Require(!V5InstanceId.IsTopLevelCandidate(@"USB\VID_045E&PID_028E\A\B"), "nested suffix rejected");
++
++        // 11C0:5506 composite D10 revision.
++        Require(V5InstanceId.IsTopLevelCandidate(@"USB\VID_11C0&PID_5506\328696C8"), "composite top-level candidate positive");
++        Require(!V5InstanceId.IsTopLevelCandidate(@"USB\VID_11C0&PID_5506&MI_00\6&CA134A5&0&0000"), "composite MI child rejected");
++        Require(!V5InstanceId.IsTopLevelCandidate(@"USB\VID_11C0&PID_5506&IG_00\X"), "composite IG child rejected");
++        Require(!V5InstanceId.IsTopLevelCandidate(@"USB\VID_11C0&PID_5507\X"), "other PID rejected");
++
++        string[] composite = { @"USB\VID_11C0&PID_5506&REV_0110", @"USB\VID_11C0&PID_5506" };
++        string[] classic = { @"USB\VID_045E&PID_028E" };
++        Require(D10UsbIdentity.HasSupportedHardwareId(composite), "composite hardware ID supported");
++        Require(D10UsbIdentity.IsOfficialInfLeaf("usb.inf", composite), "composite official INF is usb.inf");
++        Require(!D10UsbIdentity.IsOfficialInfLeaf("xusb22.inf", composite), "composite parent is not official on xusb22");
++        Require(!D10UsbIdentity.IsOfficialInfLeaf("usb.inf", classic), "classic official INF is not usb.inf");
++        Require(D10UsbIdentity.IsOfficialInfLeaf("xusb22.inf", classic), "classic official INF is xusb22");
++
++        var compositeOfficial = new DeviceCandidate(
++            @"USB\VID_11C0&PID_5506\SELFTEST", Guid.Empty, "usbccgp", @"usb.inf", composite, 0, true, false, string.Empty);
++        Require(DeviceObserver.ClassifyObservedTarget(compositeOfficial).Mode == RawDeviceMode.OfficialHealthy,
++            "composite on usb.inf/usbccgp -> OfficialHealthy");
+     }
+ 
+     private static void TestRawStateReadError()
+diff --git a/src/PadLab.V5.Core/SwitchProPresence.cs b/src/PadLab.V5.Core/SwitchProPresence.cs
+new file mode 100644
+index 0000000..ff26b34
+--- /dev/null
++++ b/src/PadLab.V5.Core/SwitchProPresence.cs
+@@ -0,0 +1,134 @@
++// Part of PadLab. Copyright (C) 2026 Murphy605 (original PadLab portions).
++// SPDX-License-Identifier: GPL-3.0-only
++// See LICENSE.txt and COPYRIGHT.txt; third-party notices remain applicable.
++
++using System.Runtime.InteropServices;
++
++namespace PadLab.V5.Core;
++
++/// <summary>
++/// Passive detection of a D10 running in Switch (Nintendo Switch Pro Controller) mode.
++/// That mode needs no driver change: the runtime reads it through the inbox HID stack.
++/// </summary>
++public static class SwitchProPresence
++{
++    public const string UsbPathFragment = "vid_057e&pid_2009";
++    public const string BluetoothPathFragment = "vid&0002057e_pid&2009";
++
++    private static readonly Guid FallbackHidGuid = new("4d1e55b2-f16f-11cf-88cb-001111000030");
++
++    /// <summary>Returns the HID interface paths of present Switch Pro controllers.</summary>
++    public static IReadOnlyList<string> EnumeratePaths()
++    {
++        var result = new List<string>();
++        Guid guid;
++        try
++        {
++            HidD_GetHidGuid(out guid);
++        }
++        catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException)
++        {
++            guid = FallbackHidGuid;
++        }
++
++        IntPtr set = SetupDiGetClassDevsW(ref guid, IntPtr.Zero, IntPtr.Zero, DigcfPresent | DigcfDeviceInterface);
++        if (set == new IntPtr(-1))
++        {
++            return result;
++        }
++
++        try
++        {
++            for (int index = 0; ; index++)
++            {
++                var data = new SpDeviceInterfaceData { cbSize = Marshal.SizeOf<SpDeviceInterfaceData>() };
++                if (!SetupDiEnumDeviceInterfaces(set, IntPtr.Zero, ref guid, index, ref data))
++                {
++                    break;
++                }
++
++                _ = SetupDiGetDeviceInterfaceDetailW(set, ref data, IntPtr.Zero, 0, out int required, IntPtr.Zero);
++                if (required <= 0)
++                {
++                    continue;
++                }
++
++                IntPtr detail = Marshal.AllocHGlobal(required);
++                try
++                {
++                    Marshal.WriteInt32(detail, IntPtr.Size == 8 ? 8 : 6);
++                    if (!SetupDiGetDeviceInterfaceDetailW(set, ref data, detail, required, out _, IntPtr.Zero))
++                    {
++                        continue;
++                    }
++
++                    string path = Marshal.PtrToStringUni(IntPtr.Add(detail, 4)) ?? string.Empty;
++                    if (path.Contains(UsbPathFragment, StringComparison.OrdinalIgnoreCase) ||
++                        path.Contains(BluetoothPathFragment, StringComparison.OrdinalIgnoreCase))
++                    {
++                        result.Add(path);
++                    }
++                }
++                finally
++                {
++                    Marshal.FreeHGlobal(detail);
++                }
++            }
++        }
++        finally
++        {
++            _ = SetupDiDestroyDeviceInfoList(set);
++        }
++
++        return result;
++    }
++
++    /// <summary>
++    /// Converts a HID interface path (\\?\hid#vid_057e&amp;pid_2009#6&amp;...#{guid}) to the
++    /// device instance id form (HID\VID_057E&amp;PID_2009\6&amp;...).
++    /// </summary>
++    public static string ToInstanceId(string path)
++    {
++        string trimmed = path.StartsWith(@"\\?\", StringComparison.Ordinal) ? path[4..] : path;
++        int guidStart = trimmed.LastIndexOf("#{", StringComparison.Ordinal);
++        if (guidStart > 0)
++        {
++            trimmed = trimmed[..guidStart];
++        }
++
++        return trimmed.Replace('#', '\\').ToUpperInvariant();
++    }
++
++    public static bool IsBluetoothPath(string path) =>
++        path.Contains(BluetoothPathFragment, StringComparison.OrdinalIgnoreCase);
++
++    private const uint DigcfPresent = 0x00000002;
++    private const uint DigcfDeviceInterface = 0x00000010;
++
++    [StructLayout(LayoutKind.Sequential)]
++    private struct SpDeviceInterfaceData
++    {
++        internal int cbSize;
++        internal Guid InterfaceClassGuid;
++        internal int Flags;
++        internal IntPtr Reserved;
++    }
++
++    [DllImport("hid.dll")]
++    private static extern void HidD_GetHidGuid(out Guid hidGuid);
++
++    [DllImport("setupapi.dll", SetLastError = true)]
++    private static extern IntPtr SetupDiGetClassDevsW(ref Guid classGuid, IntPtr enumerator, IntPtr hwndParent, uint flags);
++
++    [DllImport("setupapi.dll", SetLastError = true)]
++    [return: MarshalAs(UnmanagedType.Bool)]
++    private static extern bool SetupDiEnumDeviceInterfaces(IntPtr set, IntPtr devInfo, ref Guid guid, int index, ref SpDeviceInterfaceData data);
++
++    [DllImport("setupapi.dll", SetLastError = true, CharSet = CharSet.Unicode)]
++    [return: MarshalAs(UnmanagedType.Bool)]
++    private static extern bool SetupDiGetDeviceInterfaceDetailW(IntPtr set, ref SpDeviceInterfaceData data, IntPtr detail, int detailSize, out int requiredSize, IntPtr devInfo);
++
++    [DllImport("setupapi.dll")]
++    [return: MarshalAs(UnmanagedType.Bool)]
++    private static extern bool SetupDiDestroyDeviceInfoList(IntPtr set);
++}

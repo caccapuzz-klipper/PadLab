@@ -1,0 +1,44 @@
+PadLab Copyright Notice
+=======================
+
+Copyright (C) 2026 Murphy605
+
+Original project and project development: Murphy605 (PadLab).
+Original development of the Adaptive Motion Engine (AME) implementation in PadLab: Murphy605 (AI-assisted development).
+
+PadLab original material that Murphy605 has the right to license is released under the GNU General Public License version 3 only (GPL-3.0-only). The full GNU GPL v3 license text is included in LICENSE in this repository and LICENSE.txt in the historical source distributions.
+
+Historical PadLab PC software releases v0.1.0 (2026-11-25) and v0.2.5 (2026-11-28) remain subject to their original license terms. Version-specific copyright and origin notices are provided on their original release pages. These clarify existing authorship and rights; they do not introduce additional license conditions under GPLv3 Section 7 or change previously granted rights. Please retain accurate copyright and origin information when redistributing covered material, consistently with the original applicable license.
+
+The three controller GUI PNG assets included in the current product are part of the original six-image set and are based on photographs taken by the project author, redrawn as AI-assisted line artwork with manufacturer logos removed (author confirmation, 2026-11-30). The PadLab mark is a project design. This notice does not claim ownership of every bundled image or of any third-party material; the original rights and licenses of third-party assets are unaffected. No claim is made to ownership of EasySMX official firmware, official software, third-party trademarks, mathematical methods, or independent implementations.
+
+Third-party components retain their own licenses. See the licenses/ directory and notices accompanying the relevant distribution. This clarification does not change the license of the separately distributed Receiver Firmware Patcher.
+
+PadLab is an independent community project and is not affiliated with or endorsed by EasySMX. Unofficial modified versions must not be misrepresented as official releases. Official PadLab releases are provided free of charge; lawful GPL-compliant redistribution, including commercial redistribution, remains permitted.
+
+Project: https://github.com/Murphy605/PadLab
+Historical releases:
+https://github.com/Murphy605/PadLab/releases/tag/v0.1.0
+https://github.com/Murphy605/PadLab/releases/tag/v0.2.5
+Clarification date: 2026-11-29; current release notice: 2026-11-30
+
+
+PadLab 版权声明
+=============
+
+Copyright (C) 2026 Murphy605
+
+原创项目及项目研发：Murphy605（PadLab）。
+PadLab 中自适应运动引擎（AME）的原始实现研发：Murphy605（AI 辅助开发）。
+
+Murphy605 有权授权的 PadLab 原创内容采用 GNU GPL 第 3 版（仅第 3 版，GPL-3.0-only）许可。完整 GPL 正文见本仓库 LICENSE，历史源码发行包内为 LICENSE.txt。
+
+历史 PC 软件发行版 v0.1.0（2026-11-25）和 v0.2.5（2026-11-28）继续适用原发行时的许可条件。各版本的版权及来源补充声明随原发行页面提供。这些声明用于澄清既有作者及权利信息，不新增 GPLv3 第 7 条附加条件，不改变此前已授予的权利。请在再分发受许可覆盖的材料时，依照原有适用许可证保留准确的版权及来源信息。
+
+当前随包三张手柄 GUI PNG 素材属于原六张素材，来自项目作者自行拍摄的照片，经 AI 辅助绘制为简笔画并去除厂商 Logo（作者2026-11-30确认）。PadLab 标志为本项目设计。本声明不主张全部随包图片或第三方材料的所有权；第三方素材的原有权利及许可不受影响。不主张 EasySMX 官方固件、官方软件、第三方商标、数学方法或独立实现的所有权。
+
+第三方组件保留各自许可证，详见 licenses/ 目录及相关发行物所附声明。本次补充不改变独立 Receiver Firmware Patcher 的许可。
+
+PadLab 是独立社区项目，与 EasySMX 无官方关联。不得将非官方修改版冒充为官方发行版。PadLab 官方发行免费；符合 GPL 要求的合法再分发（包括商业分发）仍然允许。
+
+原始项目、历史发行链接及声明日期见英文部分。
