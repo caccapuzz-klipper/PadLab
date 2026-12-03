@@ -118,6 +118,16 @@ public partial class App : Application
                 continue;
             }
 
+            if (integrated && args[index].Equals("--setup-target", StringComparison.OrdinalIgnoreCase) && index + 1 < args.Length)
+            {
+                // Multi-controller: the device picker names the controller whose card was clicked.
+                if (!V5InstanceId.IsTopLevelCandidate(args[index + 1]))
+                    return false;
+                global::PadLab.V5.Standalone.MainWindow.SetupTargetInstanceId = args[index + 1];
+                index += 2;
+                continue;
+            }
+
             if (integrated && args[index].Equals("--restore-target", StringComparison.OrdinalIgnoreCase) && index + 1 < args.Length)
             {
                 if (!V5InstanceId.IsTopLevelCandidate(args[index + 1]))

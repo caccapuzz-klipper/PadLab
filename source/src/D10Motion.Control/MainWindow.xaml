@@ -77,6 +77,24 @@ Embedded Microsoft Fluent System Icons geometry: MIT, see THIRD_PARTY_NOTICES.tx
                             <TextBlock Text="{DynamicResource Loc.B2.MainWindow.004}" Foreground="{DynamicResource MutedBrush}" FontSize="7" Margin="0,1,0,0" />
                         </StackPanel>
                     </StackPanel>
+                    <Button x:Name="DevicesButton" Margin="0,12,0,0" HorizontalAlignment="Left" Cursor="Hand" Visibility="Collapsed"
+                            Click="OnDevicesButtonClick">
+                        <Button.Template>
+                            <ControlTemplate TargetType="Button">
+                                <Border x:Name="Bd" Background="Transparent" CornerRadius="6" Padding="6,3">
+                                    <TextBlock x:Name="DevicesButtonText" Text="{TemplateBinding Content}" FontSize="11" FontWeight="SemiBold"
+                                               Foreground="{DynamicResource AccentTextBrush}" />
+                                </Border>
+                                <ControlTemplate.Triggers>
+                                    <Trigger Property="IsMouseOver" Value="True">
+                                        <Setter TargetName="Bd" Property="Background" Value="{DynamicResource SidebarHoverBrush}" />
+                                    </Trigger>
+                                </ControlTemplate.Triggers>
+                            </ControlTemplate>
+                        </Button.Template>
+                    </Button>
+                    <TextBlock x:Name="BatteryText" Margin="6,4,0,0" FontSize="11" FontWeight="SemiBold" Visibility="Collapsed"
+                               Foreground="{DynamicResource SuccessBrush}" />
                 </StackPanel>
 
                 <StackPanel Grid.Row="1" Margin="0,4,0,0">

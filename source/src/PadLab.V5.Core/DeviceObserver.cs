@@ -1,4 +1,4 @@
-// Part of PadLab. Copyright (C) 2026 Murphy605 (original PadLab portions).
+﻿// Part of PadLab. Copyright (C) 2026 Murphy605 (original PadLab portions).
 // SPDX-License-Identifier: GPL-3.0-only
 // See LICENSE.txt and COPYRIGHT.txt; third-party notices remain applicable.
 
@@ -277,6 +277,29 @@ public static class DeviceObserver
             uint devInst,
             int flags);
 
+        [DllImport("cfgmgr32.dll")]
+        private static extern int CM_Get_Parent(out uint parentDevInst, uint devInst, int flags);
+
+        [DllImport("cfgmgr32.dll", CharSet = CharSet.Unicode)]
+        private static extern int CM_Get_Device_IDW(uint devInst, char[] buffer, int bufferLength, int flags);
+
+        private static bool IsVirtualBusDevice(uint devInst)
+        {
+            if (CM_Get_Parent(out uint parent, devInst, 0) != CrSuccess)
+            {
+                return false;
+            }
+
+            char[] buffer = new char[400];
+            if (CM_Get_Device_IDW(parent, buffer, buffer.Length, 0) != CrSuccess)
+            {
+                return false;
+            }
+
+            string parentId = new string(buffer).TrimEnd('\0');
+            return parentId.StartsWith("ROOT" + System.IO.Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase);
+        }
+
         internal sealed record DeviceRecord(
             string InstanceId,
             Guid ClassGuid,
@@ -313,6 +336,13 @@ public static class DeviceObserver
                     }
 
                     string instanceId = GetInstanceId(set, ref data);
+                    if (IsVirtualBusDevice(data.DevInst))
+                    {
+                        // ViGEm's virtual Xbox 360 pad (created by PadLab itself) reports the same
+                        // USB\VID_045E&PID_028E id as a real D10 but hangs off a ROOT bus node.
+                        continue;
+                    }
+
                     int statusResult = CM_Get_DevNode_Status(out _, out uint problem, data.DevInst, 0);
                     bool missingDriver = statusResult == CrSuccess && problem == 28 && V5InstanceId.IsTopLevelCandidate(instanceId);
                     ObservationValue<string> service = missingDriver

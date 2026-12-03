@@ -1,4 +1,4 @@
-// Part of PadLab. Copyright (C) 2026 Murphy605 (original PadLab portions).
+﻿// Part of PadLab. Copyright (C) 2026 Murphy605 (original PadLab portions).
 // SPDX-License-Identifier: GPL-3.0-only
 // See LICENSE.txt and COPYRIGHT.txt; third-party notices remain applicable.
 
@@ -117,7 +117,7 @@ internal sealed class WirelessAccelCalibrationRepository
         if (string.IsNullOrWhiteSpace(rootDirectoryOverride))
         {
             string localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-            RootDirectory = Path.Combine(localAppData, "PadLab", "hardware-calibration", "wireless-accel", "v1");
+            RootDirectory = Path.Combine(D10Motion.Protocol.Ipc.D10DeviceScope.DataRoot, "hardware-calibration", "wireless-accel", "v1");
             _previousV5RootDirectory = Path.Combine(localAppData, "PadLab", "V5", "hardware-calibration", "wireless-accel", "v1");
             _previousLocalRootDirectory = Path.Combine(localAppData, "D10MotionControl", "hardware-calibration", "wireless-accel", "v1");
         }

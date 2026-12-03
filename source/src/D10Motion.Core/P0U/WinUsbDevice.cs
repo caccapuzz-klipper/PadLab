@@ -76,14 +76,21 @@ internal sealed class WinUsbDevice : IDisposable
     internal string KindText => _proHid is not null
         ? $"Switch Pro HID ({(_proHid.IsBluetooth ? "Bluetooth" : "USB")}) / IMU 0x30"
         : IsInputOnly
-            ? "2.4G receiver 2345:E062 / EP81 (no IMU)"
+            ? "2.4G receiver / EP81 (no IMU)"
         : Kind == D10DeviceKind.WiredUsb
             ? "USB有线 / EP83"
             : "2.4G V0.5ae / C0-5A+C0-5C";
 
-    private static WinUsbDevice? TryOpenSwitchPro(Action<string> log)
+    private static WinUsbDevice? TryOpenSwitchPro(Action<string> log, string? exactInstanceId = null)
     {
         IReadOnlyList<string> paths = SwitchProHidTransport.EnumeratePaths();
+        if (exactInstanceId is not null)
+        {
+            paths = paths
+                .Where(x => SwitchProInstanceId(x).Equals(exactInstanceId, StringComparison.OrdinalIgnoreCase))
+                .ToArray();
+        }
+
         if (paths.Count == 0)
         {
             return null;
@@ -101,9 +108,36 @@ internal sealed class WinUsbDevice : IDisposable
         return new WinUsbDevice(transport);
     }
 
+    /// <summary>HID interface path to the device instance id form used by the device picker.</summary>
+    internal static string SwitchProInstanceId(string path)
+    {
+        string trimmed = path.StartsWith(@"\\?\", StringComparison.Ordinal) ? path[4..] : path;
+        int guidStart = trimmed.LastIndexOf("#{", StringComparison.Ordinal);
+        if (guidStart > 0)
+        {
+            trimmed = trimmed[..guidStart];
+        }
+
+        return trimmed.Replace('#', '\\').ToUpperInvariant();
+    }
+
     internal static WinUsbDevice OpenUnique(Action<string> log)
     {
         ArgumentNullException.ThrowIfNull(log);
+
+        // Multi-controller: a Service started with --device opens only that controller.
+        if (D10Motion.Protocol.Ipc.D10DeviceScope.InstanceId is { } scopedId)
+        {
+            log($"Device scope: {scopedId}");
+            if (scopedId.StartsWith("HID\\", StringComparison.OrdinalIgnoreCase))
+            {
+                return TryOpenSwitchPro(log, scopedId) ?? throw new InvalidOperationException(
+                    // Same prefix as the unscoped "nothing connected" case: the runtime waits quietly.
+                    "No D10 WinUSB path was published for the selected Switch Pro controller " + scopedId);
+            }
+
+            return OpenExact(scopedId, log);
+        }
         IReadOnlyList<DevicePathRecord> candidates = DeviceInterfaceEnumerator.EnumerateD10Paths();
         if (candidates.Count == 0)
         {
@@ -424,8 +458,23 @@ internal sealed class WinUsbDevice : IDisposable
                 return device;
             }
 
-            byte[] motionProbe = device.ReadVendorControl(0x5A, D10WirelessParser.MotionLength);
-            byte[] mirrorProbe = device.ReadVendorControl(0x5C, D10WirelessParser.RfMirrorLength);
+            byte[] motionProbe;
+            byte[] mirrorProbe;
+            try
+            {
+                motionProbe = device.ReadVendorControl(0x5A, D10WirelessParser.MotionLength);
+                mirrorProbe = device.ReadVendorControl(0x5C, D10WirelessParser.RfMirrorLength);
+            }
+            catch (Exception ex)
+            {
+                // Some 045E:028E receivers (seen: serial 5F4A18B7) stall C0/5A and C0/5C like the
+                // 2345:E062 one: run them input-only (EP81 Xbox 360 report + EP02 rumble, no IMU).
+                device.Kind = D10DeviceKind.WiredUsb;
+                device.IsInputOnly = true;
+                log($"Backend auto-detected: 2.4G receiver without IMU (C0/5A stalled: {ex.Message}).");
+                return device;
+            }
+
             if (!D10WirelessParser.TryParseMotion(
                     motionProbe,
                     D10SpecialButtons.Neutral,

@@ -1,14 +1,820 @@
-﻿diff --git a/src/D10Motion.Control/Infrastructure/V5DeviceSetupRoute.cs b/src/D10Motion.Control/Infrastructure/V5DeviceSetupRoute.cs
-index 619132b..42e01fc 100644
+diff --git a/.gitignore b/.gitignore
+new file mode 100644
+index 0000000..7538de6
+--- /dev/null
++++ b/.gitignore
+@@ -0,0 +1,3 @@
++bin/
++obj/
++publish/
+diff --git a/src/D10Motion.Control/App.xaml.cs b/src/D10Motion.Control/App.xaml.cs
+index 47150fb..9ae39c9 100644
+--- a/src/D10Motion.Control/App.xaml.cs
++++ b/src/D10Motion.Control/App.xaml.cs
+@@ -28,10 +28,15 @@ public partial class App : System.Windows.Application
+     private Mutex? _guiStartupMutex;
+     private Task? _sessionEndingTask;
+     private bool _sessionEndingStarted;
++    private EventWaitHandle? _activateEvent;
++    private IReadOnlyList<string> _startupArgs = Array.Empty<string>();
++    private RegisteredWaitHandle? _activateRegistration;
+ 
+     protected override void OnStartup(StartupEventArgs e)
+     {
+         base.OnStartup(e);
++        D10DeviceScope.Initialize(e.Args);
++        _startupArgs = e.Args;
+         _guiStartupMutex = new Mutex(false, GuiStartupMutexName);
+         bool ownsGuiStartup;
+         try { ownsGuiStartup = _guiStartupMutex.WaitOne(0); }
+@@ -80,11 +85,19 @@ public partial class App : System.Windows.Application
+             Shutdown();
+             return;
+         }
+-        _profileAuthorityMutex = new Mutex(true, ProfileAuthorityMutexName, out bool ownsProfileAuthority);
++        if (!D10DeviceScope.IsScoped && !TryGetBatch13SmokeArguments(e.Args, out _, out _))
++        {
++            StartDevicePicker();
++            return;
++        }
++
++        _profileAuthorityMutex = new Mutex(true, D10DeviceScope.Scope(ProfileAuthorityMutexName), out bool ownsProfileAuthority);
+         if (!ownsProfileAuthority)
+         {
+             _profileAuthorityMutex.Dispose();
+             _profileAuthorityMutex = null;
++            SignalActivation(D10DeviceScope.Scope(DeviceCatalog.ActivateEventName));
++            ReleaseGuiStartupBarrier();
+             Shutdown();
+             return;
+         }
+@@ -104,6 +117,10 @@ public partial class App : System.Windows.Application
+         var window = new MainWindow(_viewModel, _localizationService);
+         MainWindow = window;
+         window.Show();
++        if (D10DeviceScope.IsScoped)
++        {
++            ListenForActivation(D10DeviceScope.Scope(DeviceCatalog.ActivateEventName), window.ActivateFromDevicePicker);
++        }
+         ReleaseGuiStartupBarrier();
+         if (TryGetBatch13SmokeArguments(e.Args, out string? smokeResultPath, out int smokeHoldMilliseconds))
+         {
+@@ -111,6 +128,98 @@ public partial class App : System.Windows.Application
+         }
+     }
+ 
++    private void StartDevicePicker()
++    {
++        string activateName = DeviceCatalog.ActivateEventName;
++        if (SignalActivation(activateName))
++        {
++            // A picker is already open: it was brought to front.
++            ReleaseGuiStartupBarrier();
++            Shutdown();
++            return;
++        }
++
++        bool dark = false;
++        try { dark = new UiSettingsStore().Load().DarkModeEnabled; } catch { }
++        bool english = string.Equals(
++            LoadDeviceSetupLanguagePreference(),
++            D10MotionControl.Localization.LanguagePreferenceStore.EnglishLanguageCode,
++            StringComparison.Ordinal);
++        ApplyTheme(dark);
++        var picker = new DevicePickerWindow(english, dark);
++        if (TryGetPickerBounds(_startupArgs, out Rect bounds))
++        {
++            picker.PlaceAt(bounds);
++        }
++        MainWindow = picker;
++        picker.Closed += (_, _) => Shutdown();
++        picker.Show();
++        ListenForActivation(activateName, picker.BringToFront);
++        ReleaseGuiStartupBarrier();
++    }
++
++    private static bool TryGetPickerBounds(IReadOnlyList<string> args, out Rect bounds)
++    {
++        bounds = Rect.Empty;
++        for (int index = 0; index < args.Count - 1; index++)
++        {
++            if (!args[index].Equals(DeviceCatalog.PickerBoundsArgument, StringComparison.OrdinalIgnoreCase))
++                continue;
++            string[] parts = args[index + 1].Split(',');
++            if (parts.Length == 4 &&
++                parts.All(x => double.TryParse(x, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out _)))
++            {
++                double[] v = parts.Select(x => double.Parse(x, System.Globalization.CultureInfo.InvariantCulture)).ToArray();
++                if (v[2] > 100 && v[3] > 100)
++                {
++                    bounds = new Rect(v[0], v[1], v[2], v[3]);
++                    return true;
++                }
++            }
++        }
++
++        return false;
++    }
++
++    private static bool SignalActivation(string name)
++    {
++        try
++        {
++            if (EventWaitHandle.TryOpenExisting(name, out EventWaitHandle? existing))
++            {
++                using (existing)
++                {
++                    existing.Set();
++                }
++
++                return true;
++            }
++        }
++        catch
++        {
++        }
++
++        return false;
++    }
++
++    private void ListenForActivation(string name, Action activate)
++    {
++        try
++        {
++            _activateEvent = new EventWaitHandle(false, EventResetMode.AutoReset, name);
++            _activateRegistration = ThreadPool.RegisterWaitForSingleObject(
++                _activateEvent,
++                (_, _) => Dispatcher.BeginInvoke(activate),
++                null,
++                Timeout.Infinite,
++                executeOnlyOnce: false);
++        }
++        catch
++        {
++            // Activation from the picker is a convenience only.
++        }
++    }
++
+     internal void ApplyTheme(bool dark)
+     {
+         ThemePalette.Apply(dark);
+@@ -507,6 +616,8 @@ public partial class App : System.Windows.Application
+         }
+ 
+         ReleaseGuiStartupBarrier();
++        _activateRegistration?.Unregister(null);
++        _activateEvent?.Dispose();
+ 
+         base.OnExit(e);
+     }
+diff --git a/src/D10Motion.Control/DevicePickerWindow.xaml b/src/D10Motion.Control/DevicePickerWindow.xaml
+new file mode 100644
+index 0000000..a34e5c5
+--- /dev/null
++++ b/src/D10Motion.Control/DevicePickerWindow.xaml
+@@ -0,0 +1,49 @@
++<!-- Part of PadLab. Copyright (C) 2026 Murphy605 (original PadLab portions).
++SPDX-License-Identifier: GPL-3.0-only
++See LICENSE.txt and COPYRIGHT.txt; third-party notices remain applicable. -->
++<Window x:Class="D10MotionControl.DevicePickerWindow"
++        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
++        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
++        Title="PadLab — Devices" Icon="pack://siteoforigin:,,,/PadLab.ico"
++        Width="1040" Height="640" MinWidth="620" MinHeight="460"
++        WindowStartupLocation="CenterScreen"
++        Background="{DynamicResource WindowBackground}">
++    <Grid>
++        <Grid.RowDefinitions>
++            <RowDefinition Height="Auto" />
++            <RowDefinition Height="*" />
++            <RowDefinition Height="Auto" />
++        </Grid.RowDefinitions>
++
++        <Border Grid.Row="0" Background="{DynamicResource SidebarBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0,0,0,1" Padding="28,18">
++            <DockPanel LastChildFill="False">
++                <Image DockPanel.Dock="Left" Source="{DynamicResource PadLabLogo}" Width="34" Height="34" VerticalAlignment="Center" />
++                <StackPanel DockPanel.Dock="Left" Margin="14,0,0,0" VerticalAlignment="Center">
++                    <TextBlock Text="PadLab" FontSize="20" FontWeight="SemiBold" Foreground="{DynamicResource TextBrush}" />
++                    <TextBlock x:Name="SubtitleText" FontSize="12" Foreground="{DynamicResource MutedBrush}" />
++                </StackPanel>
++                <TextBlock x:Name="HeaderText" DockPanel.Dock="Right" VerticalAlignment="Center" FontSize="13" FontWeight="SemiBold"
++                           Foreground="{DynamicResource AccentTextBrush}" />
++            </DockPanel>
++        </Border>
++
++        <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Padding="22,22,22,10">
++            <Grid>
++                <WrapPanel x:Name="CardsPanel" Orientation="Horizontal" />
++                <StackPanel x:Name="EmptyPanel" VerticalAlignment="Center" HorizontalAlignment="Center" Margin="0,80,0,0" Visibility="Collapsed">
++                    <Image Source="Assets/ControllerFrontAlpha2.png" Width="220" Opacity="0.25" />
++                    <TextBlock x:Name="EmptyTitle" FontSize="18" FontWeight="SemiBold" HorizontalAlignment="Center" Margin="0,18,0,6" Foreground="{DynamicResource TextBrush}" />
++                    <TextBlock x:Name="EmptyBody" FontSize="13" HorizontalAlignment="Center" TextAlignment="Center" MaxWidth="420" Foreground="{DynamicResource MutedBrush}" />
++                </StackPanel>
++            </Grid>
++        </ScrollViewer>
++
++        <Border Grid.Row="2" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0,1,0,0" Padding="28,12">
++            <DockPanel LastChildFill="False">
++                <TextBlock x:Name="FooterText" DockPanel.Dock="Left" VerticalAlignment="Center" FontSize="12" Foreground="{DynamicResource MutedBrush}" />
++                <Button x:Name="DeviceSetupButton" DockPanel.Dock="Right" Padding="16,7" Click="OnDeviceSetupClick" Cursor="Hand"
++                        Background="{DynamicResource PanelBackground}" Foreground="{DynamicResource TextBrush}" BorderBrush="{DynamicResource ControlBorderBrush}" />
++            </DockPanel>
++        </Border>
++    </Grid>
++</Window>
+diff --git a/src/D10Motion.Control/DevicePickerWindow.xaml.cs b/src/D10Motion.Control/DevicePickerWindow.xaml.cs
+new file mode 100644
+index 0000000..8072d0b
+--- /dev/null
++++ b/src/D10Motion.Control/DevicePickerWindow.xaml.cs
+@@ -0,0 +1,282 @@
++﻿// Part of PadLab. Copyright (C) 2026 Murphy605 (original PadLab portions).
++// SPDX-License-Identifier: GPL-3.0-only
++// See LICENSE.txt and COPYRIGHT.txt; third-party notices remain applicable.
++
++using System.Runtime.InteropServices;
++using System.Windows;
++using System.Windows.Controls;
++using System.Windows.Input;
++using System.Windows.Interop;
++using System.Windows.Media;
++using System.Windows.Media.Imaging;
++using System.Windows.Threading;
++using D10MotionControl.Infrastructure;
++
++namespace D10MotionControl;
++
++/// <summary>
++/// Multi-controller home screen: one card per connected controller. Clicking a card opens a
++/// PadLab window bound to that controller (its own Service, virtual pad, profile and gyro).
++/// </summary>
++public partial class DevicePickerWindow : Window
++{
++    private readonly bool _english;
++    private readonly bool _dark;
++    private readonly DispatcherTimer _refreshTimer;
++    private string _signature = string.Empty;
++    private bool _refreshing;
++
++    /// <summary>Opens the list exactly where the device window was, so going back feels like a tab.</summary>
++    public void PlaceAt(Rect bounds)
++    {
++        WindowStartupLocation = WindowStartupLocation.Manual;
++        Left = bounds.Left;
++        Top = bounds.Top;
++        Width = Math.Max(MinWidth, bounds.Width);
++        Height = Math.Max(MinHeight, bounds.Height);
++    }
++
++    public DevicePickerWindow(bool english, bool dark)
++    {
++        _english = english;
++        _dark = dark;
++        InitializeComponent();
++        SubtitleText.Text = T("Multi-controller", "多手柄");
++        HeaderText.Text = T("DEVICES", "设备");
++        EmptyTitle.Text = T("No controller found", "未检测到手柄");
++        EmptyBody.Text = T(
++            "Connect a D10 by USB, with its 2.4 GHz receiver, or in Switch mode. The list updates by itself.",
++            "通过 USB、2.4G 接收器或 Switch 模式连接 D10，列表会自动刷新。");
++        FooterText.Text = T(
++            "Each controller gets its own virtual pad, profile, calibration and gyro.",
++            "每个手柄拥有独立的虚拟手柄、配置、校准和体感。");
++        DeviceSetupButton.Content = T("Device Setup", "设备设置");
++
++        _refreshTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2) };
++        _refreshTimer.Tick += async (_, _) => await RefreshAsync();
++        Loaded += async (_, _) =>
++        {
++            await RefreshAsync();
++            _refreshTimer.Start();
++        };
++        Closed += (_, _) => _refreshTimer.Stop();
++        SourceInitialized += (_, _) => ApplyTitleBarTheme();
++    }
++
++    private string T(string english, string chinese) => _english ? english : chinese;
++
++    public void BringToFront()
++    {
++        if (WindowState == WindowState.Minimized)
++        {
++            WindowState = WindowState.Normal;
++        }
++
++        Activate();
++        Topmost = true;
++        Topmost = false;
++        Focus();
++        _ = RefreshAsync();
++    }
++
++    private async Task RefreshAsync()
++    {
++        if (_refreshing)
++        {
++            return;
++        }
++
++        _refreshing = true;
++        try
++        {
++            bool english = _english;
++            IReadOnlyList<PickerDevice> devices = await Task.Run(() => DeviceCatalog.Enumerate(english));
++            string signature = string.Join("|", devices.Select(x =>
++                x.InstanceId + ":" + x.State + ":" + x.Battery?.Level + ":" + x.Battery?.Charging));
++            if (signature == _signature)
++            {
++                return;
++            }
++
++            _signature = signature;
++            CardsPanel.Children.Clear();
++            foreach (PickerDevice device in devices)
++            {
++                CardsPanel.Children.Add(BuildCard(device));
++            }
++
++            EmptyPanel.Visibility = devices.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
++        }
++        finally
++        {
++            _refreshing = false;
++        }
++    }
++
++    private FrameworkElement BuildCard(PickerDevice device)
++    {
++        var card = new Border
++        {
++            Width = 236,
++            Height = 300,
++            Margin = new Thickness(8),
++            CornerRadius = new CornerRadius(10),
++            BorderThickness = new Thickness(1.5),
++            Padding = new Thickness(16),
++            Cursor = System.Windows.Input.Cursors.Hand,
++            ToolTip = device.InstanceId
++        };
++        card.SetResourceReference(Border.BackgroundProperty, "PanelBackground");
++        card.SetResourceReference(Border.BorderBrushProperty, "BorderBrush");
++
++        var root = new Grid();
++        root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
++        root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
++        root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
++
++        (string stateText, string stateBrush) = device.State switch
++        {
++            PickerDeviceState.Open => (T("OPEN", "已打开"), "PrimaryBrush"),
++            PickerDeviceState.Ready => (T("READY", "就绪"), "SuccessBrush"),
++            _ => (T("SETUP NEEDED", "需要设置"), "WarningBrush")
++        };
++
++        var header = new DockPanel { LastChildFill = false };
++        var dot = new System.Windows.Shapes.Ellipse { Width = 8, Height = 8, Margin = new Thickness(0, 0, 7, 0), VerticalAlignment = VerticalAlignment.Center };
++        dot.SetResourceReference(System.Windows.Shapes.Shape.FillProperty, stateBrush);
++        var stateLabel = new TextBlock { Text = stateText, FontSize = 11, FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center };
++        stateLabel.SetResourceReference(TextBlock.ForegroundProperty, stateBrush);
++        DockPanel.SetDock(dot, Dock.Left);
++        DockPanel.SetDock(stateLabel, Dock.Left);
++        header.Children.Add(dot);
++        header.Children.Add(stateLabel);
++        header.Children.Add(BuildBadge(device.HasGyro ? T("Gyro", "体感") : T("No gyro", "无体感"), device.HasGyro));
++        Grid.SetRow(header, 0);
++        root.Children.Add(header);
++
++        var image = new System.Windows.Controls.Image
++        {
++            Source = new BitmapImage(new Uri("pack://application:,,,/Assets/ControllerFrontAlpha2.png")),
++            Stretch = Stretch.Uniform,
++            Margin = new Thickness(4, 14, 4, 10),
++            Opacity = device.State == PickerDeviceState.NeedsSetup ? 0.55 : 1.0
++        };
++        RenderOptions.SetBitmapScalingMode(image, BitmapScalingMode.HighQuality);
++        Grid.SetRow(image, 1);
++        root.Children.Add(image);
++
++        var footer = new StackPanel();
++        var name = new TextBlock { Text = device.Name, FontSize = 16, FontWeight = FontWeights.SemiBold, TextWrapping = TextWrapping.NoWrap, TextTrimming = TextTrimming.CharacterEllipsis };
++        name.SetResourceReference(TextBlock.ForegroundProperty, "TextBrush");
++        var connection = new TextBlock { Text = device.Connection, FontSize = 12, Margin = new Thickness(0, 3, 0, 0), TextWrapping = TextWrapping.NoWrap, TextTrimming = TextTrimming.CharacterEllipsis };
++        connection.SetResourceReference(TextBlock.ForegroundProperty, "MutedBrush");
++        string actionText = device.State switch
++        {
++            PickerDeviceState.Open => T("Show window →", "显示窗口 →"),
++            PickerDeviceState.Ready => T("Manage →", "管理 →"),
++            _ => T("Run Device Setup →", "运行设备设置 →")
++        };
++        footer.Children.Add(name);
++        footer.Children.Add(connection);
++        if (device.Battery is { } battery)
++        {
++            var batteryText = new TextBlock
++            {
++                Text = FormatBattery(battery, _english),
++                FontSize = 12,
++                FontWeight = FontWeights.SemiBold,
++                Margin = new Thickness(0, 6, 0, 0)
++            };
++            batteryText.SetResourceReference(
++                TextBlock.ForegroundProperty,
++                battery.Level <= D10Motion.Protocol.Ipc.BatteryLevel.Critical ? "DangerBrush" : "SuccessBrush");
++            footer.Children.Add(batteryText);
++        }
++
++        var action = new TextBlock { Text = actionText, FontSize = 12, FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 10, 0, 0) };
++        action.SetResourceReference(TextBlock.ForegroundProperty, "AccentTextBrush");
++        footer.Children.Add(action);
++        Grid.SetRow(footer, 2);
++        root.Children.Add(footer);
++
++        card.Child = root;
++        card.MouseEnter += (_, _) => card.SetResourceReference(Border.BorderBrushProperty, "PrimaryBrush");
++        card.MouseLeave += (_, _) => card.SetResourceReference(Border.BorderBrushProperty, "BorderBrush");
++        card.MouseLeftButtonUp += (_, _) => OnCardClick(device);
++        return card;
++    }
++
++    internal static string FormatBattery(D10Motion.Protocol.Ipc.BatteryStatus battery, bool english = true) =>
++        (english ? "Battery " : "电量 ") + battery.Percent + "%" + (battery.Charging ? (english ? " · charging" : " · 充电中") : string.Empty);
++
++    private FrameworkElement BuildBadge(string text, bool positive)
++    {
++        var badge = new Border
++        {
++            CornerRadius = new CornerRadius(8),
++            Padding = new Thickness(8, 2, 8, 2),
++            BorderThickness = new Thickness(1),
++            VerticalAlignment = VerticalAlignment.Center
++        };
++        badge.SetResourceReference(Border.BackgroundProperty, positive ? "SuccessBackgroundBrush" : "InsetBrush");
++        badge.SetResourceReference(Border.BorderBrushProperty, positive ? "SuccessBorderBrush" : "BorderBrush");
++        var label = new TextBlock { Text = text, FontSize = 11 };
++        label.SetResourceReference(TextBlock.ForegroundProperty, positive ? "SuccessBrush" : "MutedBrush");
++        badge.Child = label;
++        DockPanel.SetDock(badge, Dock.Right);
++        return badge;
++    }
++
++    private void OnCardClick(PickerDevice device)
++    {
++        if (device.State == PickerDeviceState.NeedsSetup)
++        {
++            LaunchDeviceSetup(device.InstanceId);
++            return;
++        }
++
++        if (!DeviceCatalog.LaunchDeviceWindow(device.InstanceId, out string error))
++        {
++            System.Windows.MessageBox.Show(this, error, "PadLab", MessageBoxButton.OK, MessageBoxImage.Error);
++            return;
++        }
++
++        // Switch to the device window instead of stacking another window on top.
++        Close();
++    }
++
++    private void OnDeviceSetupClick(object sender, RoutedEventArgs e) => LaunchDeviceSetup(null);
++
++    private void LaunchDeviceSetup(string? targetInstanceId)
++    {
++        DeviceSetupLaunchResult launch = new V5DeviceSetupRoute().LaunchIntegrated(
++            languageCode: _english ? "en" : "zh-CN",
++            darkMode: _dark,
++            setupTargetInstanceId: targetInstanceId);
++        if (!launch.Success)
++        {
++            System.Windows.MessageBox.Show(this, launch.Error, "PadLab", MessageBoxButton.OK, MessageBoxImage.Error);
++            return;
++        }
++
++        // Device Setup reopens PadLab (and so this picker) when it finishes.
++        Close();
++    }
++
++    private void ApplyTitleBarTheme()
++    {
++        try
++        {
++            IntPtr handle = new WindowInteropHelper(this).Handle;
++            int value = _dark ? 1 : 0;
++            _ = DwmSetWindowAttribute(handle, 20, ref value, sizeof(int));
++        }
++        catch
++        {
++            // Older Windows builds keep the default title bar.
++        }
++    }
++
++    [DllImport("dwmapi.dll")]
++    private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attribute, ref int value, int size);
++}
+diff --git a/src/D10Motion.Control/Infrastructure/DeviceCatalog.cs b/src/D10Motion.Control/Infrastructure/DeviceCatalog.cs
+new file mode 100644
+index 0000000..3bd674c
+--- /dev/null
++++ b/src/D10Motion.Control/Infrastructure/DeviceCatalog.cs
+@@ -0,0 +1,210 @@
++﻿// Part of PadLab. Copyright (C) 2026 Murphy605 (original PadLab portions).
++// SPDX-License-Identifier: GPL-3.0-only
++// See LICENSE.txt and COPYRIGHT.txt; third-party notices remain applicable.
++
++using System.Diagnostics;
++using System.IO;
++using D10Motion.Protocol.Ipc;
++using PadLab.V5.Core;
++
++namespace D10MotionControl.Infrastructure;
++
++public enum PickerDeviceState
++{
++    Ready,
++    NeedsSetup,
++    Open
++}
++
++public sealed record PickerDevice(
++    string InstanceId,
++    string Name,
++    string Connection,
++    bool HasGyro,
++    PickerDeviceState State,
++    BatteryStatus? Battery = null);
++
++/// <summary>
++/// Multi-controller: lists every supported controller that is plugged in, for the device picker.
++/// </summary>
++public static class DeviceCatalog
++{
++    // Must match App.ProfileAuthorityMutexName: a scoped GUI holds this mutex while it is open.
++    public const string ProfileAuthorityMutexName = "Local\\D10MotionControl.ProfileAuthority.v1";
++    public const string ActivateEventName = "Local\\D10MotionControl.Activate.v1";
++
++    public static IReadOnlyList<PickerDevice> Enumerate(bool english)
++    {
++        var result = new List<PickerDevice>();
++
++        IReadOnlyList<DeviceCandidate> candidates;
++        try { candidates = DeviceObserver.EnumerateCandidates(); }
++        catch { candidates = Array.Empty<DeviceCandidate>(); }
++
++        HashSet<string> verifiedIds;
++        try
++        {
++            LoadResult<VerifiedDeviceStoreDocument> verified = VerifiedDeviceStore.Load();
++            verifiedIds = verified.IsCorrupt
++                ? new HashSet<string>(StringComparer.OrdinalIgnoreCase)
++                : (verified.Value?.VerifiedInstanceIds ?? new List<string>()).ToHashSet(StringComparer.OrdinalIgnoreCase);
++        }
++        catch
++        {
++            verifiedIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
++        }
++
++        foreach (DeviceCandidate candidate in candidates)
++        {
++            string id = candidate.InstanceId;
++            bool ready = false;
++            if (verifiedIds.Contains(id))
++            {
++                V5PassiveDriverBinding binding = V5DeviceSetupRoute.ClassifyPassiveBinding(candidate, out _);
++                ready = binding is V5PassiveDriverBinding.OfficialHealthy or V5PassiveDriverBinding.SystemInboxWinUsb;
++            }
++
++            (string name, string connection, bool gyro) = Describe(id, english);
++            result.Add(new PickerDevice(id, name, connection, gyro, StateFor(id, ready)));
++        }
++
++        IReadOnlyList<string> switchPro;
++        try { switchPro = SwitchProPresence.EnumeratePaths(); }
++        catch { switchPro = Array.Empty<string>(); }
++
++        foreach (string path in switchPro)
++        {
++            string id = SwitchProPresence.ToInstanceId(path);
++            if (result.Any(x => x.InstanceId.Equals(id, StringComparison.OrdinalIgnoreCase)))
++            {
++                continue;
++            }
++
++            string link = SwitchProPresence.IsBluetoothPath(path) ? "Bluetooth" : "USB";
++            result.Add(new PickerDevice(
++                id,
++                "EasySMX D10",
++                english ? $"Switch Pro mode · {link}" : $"Switch Pro 模式 · {link}",
++                true,
++                StateFor(id, ready: true),
++                BatteryStatusStore.ReadFor(id)));
++        }
++
++        return result;
++    }
++
++    private static (string Name, string Connection, bool Gyro) Describe(string id, bool english)
++    {
++        if (id.Contains("VID_2345&PID_E062", StringComparison.OrdinalIgnoreCase))
++        {
++            return ("EasySMX D10", english ? "2.4 GHz receiver · no gyro" : "2.4G 接收器 · 无体感", false);
++        }
++
++        if (id.Contains("VID_11C0&PID_5506", StringComparison.OrdinalIgnoreCase))
++        {
++            return ("EasySMX D10", english ? "USB · Xbox mode" : "USB · Xbox 模式", false);
++        }
++
++        // 045E:028E is either a D10 (with IMU) or a 2.4 GHz receiver without one; the runtime tells
++        // them apart when it opens the device, so the card does not promise a gyro.
++        return ("EasySMX D10", english ? "Xbox mode · USB / 2.4 GHz" : "Xbox 模式 · USB / 2.4G", false);
++    }
++
++    private static PickerDeviceState StateFor(string id, bool ready)
++    {
++        if (IsOpen(id))
++        {
++            return PickerDeviceState.Open;
++        }
++
++        return ready ? PickerDeviceState.Ready : PickerDeviceState.NeedsSetup;
++    }
++
++    public static bool IsOpen(string id)
++    {
++        bool exists = Mutex.TryOpenExisting(D10DeviceScope.ScopeFor(ProfileAuthorityMutexName, id), out Mutex? mutex);
++        mutex?.Dispose();
++        return exists;
++    }
++
++    /// <summary>Starts (or brings to front) the PadLab window bound to one controller.</summary>
++    public static bool LaunchDeviceWindow(string id, out string error)
++    {
++        error = string.Empty;
++        try
++        {
++            if (EventWaitHandle.TryOpenExisting(D10DeviceScope.ScopeFor(ActivateEventName, id), out EventWaitHandle? activate))
++            {
++                using (activate)
++                {
++                    activate.Set();
++                }
++
++                return true;
++            }
++
++            string executable = Environment.ProcessPath ?? Path.Combine(AppContext.BaseDirectory, "D10MotionControl.exe");
++            var startInfo = new ProcessStartInfo
++            {
++                FileName = executable,
++                WorkingDirectory = AppContext.BaseDirectory,
++                UseShellExecute = false
++            };
++            startInfo.ArgumentList.Add(D10DeviceScope.DeviceArgument);
++            startInfo.ArgumentList.Add(id);
++            using Process? process = Process.Start(startInfo);
++            if (process is null)
++            {
++                error = "Windows did not start PadLab.";
++                return false;
++            }
++
++            return true;
++        }
++        catch (Exception ex)
++        {
++            error = ex.Message;
++            return false;
++        }
++    }
++
++    /// <summary>Starts the device picker, or brings it to front if it is already open.</summary>
++    public const string PickerBoundsArgument = "--picker-bounds";
++
++    public static void ShowPicker(System.Windows.Rect? bounds = null)
++    {
++        try
++        {
++            if (EventWaitHandle.TryOpenExisting(ActivateEventName, out EventWaitHandle? activate))
++            {
++                using (activate)
++                {
++                    activate.Set();
++                }
++
++                return;
++            }
++
++            string executable = Environment.ProcessPath ?? Path.Combine(AppContext.BaseDirectory, "D10MotionControl.exe");
++            var startInfo = new ProcessStartInfo
++            {
++                FileName = executable,
++                WorkingDirectory = AppContext.BaseDirectory,
++                UseShellExecute = false
++            };
++            if (bounds is { IsEmpty: false } rect)
++            {
++                startInfo.ArgumentList.Add(PickerBoundsArgument);
++                startInfo.ArgumentList.Add(string.Join(",",
++                    new[] { rect.Left, rect.Top, rect.Width, rect.Height }
++                        .Select(x => ((int)Math.Round(x)).ToString(System.Globalization.CultureInfo.InvariantCulture))));
++            }
++
++            using Process? _ = Process.Start(startInfo);
++        }
++        catch
++        {
++            // Opening the picker is a convenience; the current device window stays usable.
++        }
++    }
++}
+diff --git a/src/D10Motion.Control/Infrastructure/ServiceProcessLauncher.cs b/src/D10Motion.Control/Infrastructure/ServiceProcessLauncher.cs
+index b5d3f38..27a269e 100644
+--- a/src/D10Motion.Control/Infrastructure/ServiceProcessLauncher.cs
++++ b/src/D10Motion.Control/Infrastructure/ServiceProcessLauncher.cs
+@@ -16,20 +16,27 @@ public sealed class ServiceProcessLauncher
+         error = null;
+         try
+         {
+-            var servicePath = Path.Combine(AppContext.BaseDirectory, "D10MotionService.exe");
++            string servicePath = Path.Combine(AppContext.BaseDirectory, "D10MotionService.exe");
+             if (!File.Exists(servicePath))
+             {
+                 error = $"未找到后台程序：{servicePath}";
+                 return false;
+             }
+ 
+-            Process? process = Process.Start(new ProcessStartInfo
++            var startInfo = new ProcessStartInfo
+             {
+                 FileName = servicePath,
+                 UseShellExecute = true,
+                 WorkingDirectory = AppContext.BaseDirectory,
+                 WindowStyle = ProcessWindowStyle.Hidden
+-            });
++            };
++            if (D10Motion.Protocol.Ipc.D10DeviceScope.InstanceId is { } deviceId)
++            {
++                // UseShellExecute requires a single argument string; instance ids contain no quotes.
++                startInfo.Arguments = $"{D10Motion.Protocol.Ipc.D10DeviceScope.DeviceArgument} \"{deviceId}\"";
++            }
++
++            Process? process = Process.Start(startInfo);
+             if (process is null)
+             {
+                 error = "Windows 未返回 D10MotionService 进程句柄。";
+diff --git a/src/D10Motion.Control/Infrastructure/TrayIconManager.cs b/src/D10Motion.Control/Infrastructure/TrayIconManager.cs
+index bf71b5c..4417c68 100644
+--- a/src/D10Motion.Control/Infrastructure/TrayIconManager.cs
++++ b/src/D10Motion.Control/Infrastructure/TrayIconManager.cs
+@@ -1,4 +1,4 @@
+-// Part of PadLab. Copyright (C) 2026 Murphy605 (original PadLab portions).
++﻿// Part of PadLab. Copyright (C) 2026 Murphy605 (original PadLab portions).
+ // SPDX-License-Identifier: GPL-3.0-only
+ // See LICENSE.txt and COPYRIGHT.txt; third-party notices remain applicable.
+ 
+@@ -96,6 +96,12 @@ public sealed class TrayIconManager : IDisposable
+         _exitItem.Text = LocalizationService.GetText("Loc.B4.Tray.Exit", "退出程序");
+     }
+ 
++    /// <summary>Multi-controller: each controller has its own tray icon, named after it.</summary>
++    public void SetToolTip(string text)
++    {
++        _notifyIcon.Text = text.Length > 63 ? text[..63] : text;
++    }
++
+     public void Show()
+     {
+         ThrowIfDisposed();
+diff --git a/src/D10Motion.Control/Infrastructure/V5DeviceSetupRoute.cs b/src/D10Motion.Control/Infrastructure/V5DeviceSetupRoute.cs
+index 619132b..b0d7814 100644
 --- a/src/D10Motion.Control/Infrastructure/V5DeviceSetupRoute.cs
 +++ b/src/D10Motion.Control/Infrastructure/V5DeviceSetupRoute.cs
-@@ -58,6 +58,30 @@ public sealed class V5DeviceSetupRoute
+@@ -56,8 +56,49 @@ public sealed class V5DeviceSetupRoute
+         IReadOnlyList<DeviceCandidate> candidates = await Task.Run(DeviceObserver.EnumerateCandidates, cancellationToken);
+         cancellationToken.ThrowIfCancellationRequested();
  
-         if (candidates.Count == 0)
+-        if (candidates.Count == 0)
++        // Multi-controller: a GUI started with --device only ever sees its own controller.
++        string? scopedId = D10Motion.Protocol.Ipc.D10DeviceScope.InstanceId;
++        bool scopedToSwitchPro = scopedId is not null && IsSwitchProInstanceId(scopedId);
++        if (scopedId is not null)
          {
++            candidates = candidates
++                .Where(x => x.InstanceId.Equals(scopedId, StringComparison.OrdinalIgnoreCase))
++                .ToArray();
++        }
++
++        if (candidates.Count == 0 && (scopedId is null || scopedToSwitchPro))
++        {
 +            // No D10 in Xbox/WinUSB mode: a D10 in Switch mode (Pro Controller HID) needs no
 +            // driver change and is opened by the runtime directly, so route it to the P0U backend.
 +            IReadOnlyList<string> switchProPaths = await Task.Run(SwitchProPresence.EnumeratePaths, cancellationToken);
++            if (scopedId is not null)
++            {
++                switchProPaths = switchProPaths
++                    .Where(x => SwitchProPresence.ToInstanceId(x).Equals(scopedId, StringComparison.OrdinalIgnoreCase))
++                    .ToArray();
++            }
++
 +            if (switchProPaths.Count > 0)
 +            {
 +                string path = switchProPaths[0];
@@ -33,7 +839,17 @@ index 619132b..42e01fc 100644
              return Empty(string.Empty);
          }
  
-@@ -138,12 +162,8 @@ public sealed class V5DeviceSetupRoute
+@@ -121,6 +162,9 @@ public sealed class V5DeviceSetupRoute
+             devices);
+     }
+ 
++    public static bool IsSwitchProInstanceId(string instanceId) =>
++        instanceId.StartsWith("HID\\", StringComparison.OrdinalIgnoreCase);
++
+     internal static V5PassiveDriverBinding ClassifyPassiveBinding(DeviceCandidate target, out string error)
+     {
+         error = string.Empty;
+@@ -138,12 +182,8 @@ public sealed class V5DeviceSetupRoute
  
          string infLeaf = Path.GetFileName(target.DriverInfPath ?? string.Empty);
          bool healthy = target.ProblemCode == 0;
@@ -48,6 +864,171 @@ index 619132b..42e01fc 100644
  
          if (healthy && hasExactHardwareId && officialInf && !target.HasP0UInterface)
          {
+@@ -162,7 +202,7 @@ public sealed class V5DeviceSetupRoute
+         return V5PassiveDriverBinding.Other;
+     }
+ 
+-    public DeviceSetupLaunchResult LaunchIntegrated(string? restoreTargetInstanceId = null, string? languageCode = null, bool darkMode = false)
++    public DeviceSetupLaunchResult LaunchIntegrated(string? restoreTargetInstanceId = null, string? languageCode = null, bool darkMode = false, string? setupTargetInstanceId = null)
+     {
+         string executable = Path.Combine(AppContext.BaseDirectory, "PadLab.V5.Standalone.exe");
+         if (!File.Exists(executable))
+@@ -184,6 +224,11 @@ public sealed class V5DeviceSetupRoute
+         }
+         if (darkMode)
+             startInfo.ArgumentList.Add("--dark-mode");
++        if (!string.IsNullOrWhiteSpace(setupTargetInstanceId))
++        {
++            startInfo.ArgumentList.Add("--setup-target");
++            startInfo.ArgumentList.Add(setupTargetInstanceId);
++        }
+         if (!string.IsNullOrWhiteSpace(restoreTargetInstanceId))
+         {
+             startInfo.ArgumentList.Add("--restore-target");
+diff --git a/src/D10Motion.Control/MainWindow.ProfileEngineering.cs b/src/D10Motion.Control/MainWindow.ProfileEngineering.cs
+index f2e686a..7a45c92 100644
+--- a/src/D10Motion.Control/MainWindow.ProfileEngineering.cs
++++ b/src/D10Motion.Control/MainWindow.ProfileEngineering.cs
+@@ -449,8 +449,7 @@ public partial class MainWindow
+     private string GetEngineeringStatePath()
+     {
+         string directory = IoPath.Combine(
+-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+-            "PadLab");
++            D10Motion.Protocol.Ipc.D10DeviceScope.DataRoot);
+         return IoPath.Combine(directory, ProfileWorkspaceStateFileName);
+     }
+ 
+diff --git a/src/D10Motion.Control/MainWindow.xaml b/src/D10Motion.Control/MainWindow.xaml
+index f0ac04d..601357b 100644
+--- a/src/D10Motion.Control/MainWindow.xaml
++++ b/src/D10Motion.Control/MainWindow.xaml
+@@ -77,6 +77,24 @@ Embedded Microsoft Fluent System Icons geometry: MIT, see THIRD_PARTY_NOTICES.tx
+                             <TextBlock Text="{DynamicResource Loc.B2.MainWindow.004}" Foreground="{DynamicResource MutedBrush}" FontSize="7" Margin="0,1,0,0" />
+                         </StackPanel>
+                     </StackPanel>
++                    <Button x:Name="DevicesButton" Margin="0,12,0,0" HorizontalAlignment="Left" Cursor="Hand" Visibility="Collapsed"
++                            Click="OnDevicesButtonClick">
++                        <Button.Template>
++                            <ControlTemplate TargetType="Button">
++                                <Border x:Name="Bd" Background="Transparent" CornerRadius="6" Padding="6,3">
++                                    <TextBlock x:Name="DevicesButtonText" Text="{TemplateBinding Content}" FontSize="11" FontWeight="SemiBold"
++                                               Foreground="{DynamicResource AccentTextBrush}" />
++                                </Border>
++                                <ControlTemplate.Triggers>
++                                    <Trigger Property="IsMouseOver" Value="True">
++                                        <Setter TargetName="Bd" Property="Background" Value="{DynamicResource SidebarHoverBrush}" />
++                                    </Trigger>
++                                </ControlTemplate.Triggers>
++                            </ControlTemplate>
++                        </Button.Template>
++                    </Button>
++                    <TextBlock x:Name="BatteryText" Margin="6,4,0,0" FontSize="11" FontWeight="SemiBold" Visibility="Collapsed"
++                               Foreground="{DynamicResource SuccessBrush}" />
+                 </StackPanel>
+ 
+                 <StackPanel Grid.Row="1" Margin="0,4,0,0">
+diff --git a/src/D10Motion.Control/MainWindow.xaml.cs b/src/D10Motion.Control/MainWindow.xaml.cs
+index 0e7abb6..dc4e71b 100644
+--- a/src/D10Motion.Control/MainWindow.xaml.cs
++++ b/src/D10Motion.Control/MainWindow.xaml.cs
+@@ -421,6 +421,7 @@ public partial class MainWindow : Window
+         _viewModel = viewModel ?? throw new ArgumentNullException(nameof(viewModel));
+         _localizationService = localizationService ?? throw new ArgumentNullException(nameof(localizationService));
+         DataContext = viewModel;
++        InitializeDeviceScopeChrome();
+         InitializeVibrationPage();
+         _viewModel.InputMapping.EngineeringWorkspaceSaveHandler = PersistEngineeringWorkspaceAuthorityAsync;
+         _viewModel.InputMapping.EngineeringWorkspaceDeferredSaveHandler = PersistEngineeringDeferredInputMappingAuthorityAsync;
+@@ -435,6 +436,10 @@ public partial class MainWindow : Window
+             () => Dispatcher.Invoke(RestoreFromTray),
+             () => Dispatcher.Invoke(() => { _ = ExitApplicationAsync(); }));
+         _trayIcon.Show();
++        if (D10Motion.Protocol.Ipc.D10DeviceScope.InstanceId is { } scopedId)
++        {
++            _trayIcon.SetToolTip("PadLab — " + DescribeScopedDevice(scopedId));
++        }
+ 
+         IsVisibleChanged += (_, _) => UpdateLivePreviewSubscription();
+         StateChanged += (_, _) => UpdateLivePreviewSubscription();
+@@ -6600,6 +6605,63 @@ public partial class MainWindow : Window
+         _trayIcon.Show();
+     }
+ 
++    /// <summary>Multi-controller: brings this device window back when its picker card is clicked.</summary>
++    internal void ActivateFromDevicePicker() => RestoreFromTray();
++
++    private void OnDevicesButtonClick(object sender, RoutedEventArgs e)
++    {
++        // Behaves like switching tab: the device list takes this window's place and this window
++        // goes to the tray (its controller keeps running) until its card is clicked again.
++        Rect bounds = WindowState == WindowState.Normal ? new Rect(Left, Top, ActualWidth, ActualHeight) : RestoreBounds;
++        DeviceCatalog.ShowPicker(bounds);
++        MinimizeToTray();
++    }
++
++    private void InitializeDeviceScopeChrome()
++    {
++        if (!D10Motion.Protocol.Ipc.D10DeviceScope.IsScoped)
++        {
++            return;
++        }
++
++        bool english = string.Equals(
++            _localizationService.CurrentLanguageCode,
++            D10MotionControl.Localization.LanguagePreferenceStore.EnglishLanguageCode,
++            StringComparison.Ordinal);
++        DevicesButton.Content = english ? "← All devices" : "← 全部设备";
++        DevicesButton.ToolTip = D10Motion.Protocol.Ipc.D10DeviceScope.InstanceId;
++        DevicesButton.Visibility = Visibility.Visible;
++        Title = "PadLab — " + DescribeScopedDevice(D10Motion.Protocol.Ipc.D10DeviceScope.InstanceId!);
++
++        // Battery level published by this controller's Service (Switch mode only).
++        string dataRoot = D10Motion.Protocol.Ipc.D10DeviceScope.DataRoot;
++        var batteryTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(3) };
++        void UpdateBattery()
++        {
++            D10Motion.Protocol.Ipc.BatteryStatus? battery = D10Motion.Protocol.Ipc.BatteryStatusStore.Read(dataRoot);
++            BatteryText.Visibility = battery is null ? Visibility.Collapsed : Visibility.Visible;
++            if (battery is not null)
++            {
++                BatteryText.Text = DevicePickerWindow.FormatBattery(battery, english);
++                BatteryText.SetResourceReference(
++                    TextBlock.ForegroundProperty,
++                    battery.Level <= D10Motion.Protocol.Ipc.BatteryLevel.Critical ? "DangerBrush" : "SuccessBrush");
++            }
++        }
++
++        batteryTimer.Tick += (_, _) => UpdateBattery();
++        batteryTimer.Start();
++        UpdateBattery();
++    }
++
++    private static string DescribeScopedDevice(string id)
++    {
++        if (id.Contains("VID_2345&PID_E062", StringComparison.OrdinalIgnoreCase)) return "D10 (2.4 GHz receiver)";
++        if (id.StartsWith("HID", StringComparison.OrdinalIgnoreCase)) return "D10 (Switch Pro mode)";
++        if (id.Contains("VID_11C0", StringComparison.OrdinalIgnoreCase)) return "D10 (USB)";
++        return "D10 (Xbox mode)";
++    }
++
+     private void RestoreFromTray()
+     {
+         if (_exitInProgress)
+diff --git a/src/D10Motion.Core/Infrastructure/LogService.cs b/src/D10Motion.Core/Infrastructure/LogService.cs
+index eaf5414..9ac34f7 100644
+--- a/src/D10Motion.Core/Infrastructure/LogService.cs
++++ b/src/D10Motion.Core/Infrastructure/LogService.cs
+@@ -30,8 +30,7 @@ public sealed class LogService : IDisposable
+         ProcessId = Environment.ProcessId;
+ 
+         var logDirectory = Path.Combine(
+-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+-            "PadLab",
++            D10Motion.Protocol.Ipc.D10DeviceScope.DataRoot,
+             "logs");
+         string sessionStamp = SessionStartedAtUtc.ToString("yyyyMMdd'T'HHmmssfff'Z'", CultureInfo.InvariantCulture);
+         LogPath = Path.Combine(
 diff --git a/src/D10Motion.Core/P0U/D10Ep83Parser.cs b/src/D10Motion.Core/P0U/D10Ep83Parser.cs
 index afe6851..8efcd82 100644
 --- a/src/D10Motion.Core/P0U/D10Ep83Parser.cs
@@ -99,7 +1080,7 @@ index 3f2c010..5a88241 100644
              .Select(x => x.First())
              .ToList();
 diff --git a/src/D10Motion.Core/P0U/MotionSteeringEngine.cs b/src/D10Motion.Core/P0U/MotionSteeringEngine.cs
-index 8b94887..f8d4f34 100644
+index 8b94887..d0d74d4 100644
 --- a/src/D10Motion.Core/P0U/MotionSteeringEngine.cs
 +++ b/src/D10Motion.Core/P0U/MotionSteeringEngine.cs
 @@ -301,16 +301,20 @@ internal sealed class MotionSteeringEngine : IAsyncDisposable
@@ -127,7 +1108,7 @@ index 8b94887..f8d4f34 100644
          _motionSourceTask = Task.Factory.StartNew(
              motionSourceLoop,
              CancellationToken.None,
-@@ -1262,94 +1266,190 @@ internal sealed class MotionSteeringEngine : IAsyncDisposable
+@@ -1262,94 +1266,219 @@ internal sealed class MotionSteeringEngine : IAsyncDisposable
                  continue;
              }
  
@@ -290,7 +1271,12 @@ index 8b94887..f8d4f34 100644
 +        byte[] buffer = new byte[400];
 +        var failureBreaker = new UsbSessionFailureCircuitBreaker();
 +        long previousMotionQpc = 0;
++        string batteryRoot = D10Motion.Protocol.Ipc.D10DeviceScope.DataRoot;
++        int lastBatteryByte = -1;
++        long lastBatteryWriteQpc = 0;
 +
++        try
++        {
 +        while (!_stop.IsCancellationRequested)
 +        {
 +            int length;
@@ -360,6 +1346,24 @@ index 8b94887..f8d4f34 100644
 +
 +            Interlocked.Increment(ref _session.Ep81Reports);
 +            Interlocked.Increment(ref _session.Ep83Reports);
++
++            // Byte 2, high nibble: battery level (8 full, 6 medium, 4 low, 2 critical, 0 empty);
++            // its lowest bit is set while charging. Published on change and every 5 s.
++            if (length > 2)
++            {
++                int batteryByte = buffer[2] >> 4;
++                if (batteryByte != lastBatteryByte ||
++                    Stopwatch.GetElapsedTime(lastBatteryWriteQpc, qpc) > TimeSpan.FromSeconds(5))
++                {
++                    lastBatteryByte = batteryByte;
++                    lastBatteryWriteQpc = qpc;
++                    D10Motion.Protocol.Ipc.BatteryStatusStore.Write(
++                        batteryRoot,
++                        (D10Motion.Protocol.Ipc.BatteryLevel)(batteryByte & 0x0E),
++                        (batteryByte & 0x01) != 0);
++                }
++            }
++
 +            long readMotionInputGeneration = MotionInputGeneration;
 +            var accelModel = new SwitchProReportParser.AccelModel(
 +                _profile.AccelOffsetX, _profile.AccelOffsetY, _profile.AccelOffsetZ,
@@ -393,10 +1397,16 @@ index 8b94887..f8d4f34 100644
 +
 +            previousMotionQpc = qpc;
 +            ProcessWiredMotionSample(axes, qpc, readMotionInputGeneration);
++        }
++        }
++        finally
++        {
++            // A disconnected controller must not keep showing its last battery level.
++            D10Motion.Protocol.Ipc.BatteryStatusStore.Clear(batteryRoot);
          }
      }
  
-@@ -1424,6 +1524,20 @@ internal sealed class MotionSteeringEngine : IAsyncDisposable
+@@ -1424,6 +1553,20 @@ internal sealed class MotionSteeringEngine : IAsyncDisposable
              }
  
              Interlocked.Increment(ref _session.Ep83Reports);
@@ -417,7 +1427,7 @@ index 8b94887..f8d4f34 100644
              if (!D10Ep83Parser.TryParse(
                      buffer.AsSpan(0, checked((int)transferred)),
                      out MotionAxes axes,
-@@ -1440,20 +1554,26 @@ internal sealed class MotionSteeringEngine : IAsyncDisposable
+@@ -1440,20 +1583,26 @@ internal sealed class MotionSteeringEngine : IAsyncDisposable
                  continue;
              }
  
@@ -1193,10 +2203,10 @@ index 0000000..d5d79bd
 +    }
 +}
 diff --git a/src/D10Motion.Core/P0U/WinUsbDevice.cs b/src/D10Motion.Core/P0U/WinUsbDevice.cs
-index 5599cd3..1e1cc00 100644
+index 5599cd3..175d278 100644
 --- a/src/D10Motion.Core/P0U/WinUsbDevice.cs
 +++ b/src/D10Motion.Core/P0U/WinUsbDevice.cs
-@@ -38,12 +38,68 @@ internal sealed class WinUsbDevice : IDisposable
+@@ -38,22 +38,118 @@ internal sealed class WinUsbDevice : IDisposable
          Interfaces = interfaces;
      }
  
@@ -1241,14 +2251,21 @@ index 5599cd3..1e1cc00 100644
 +    internal string KindText => _proHid is not null
 +        ? $"Switch Pro HID ({(_proHid.IsBluetooth ? "Bluetooth" : "USB")}) / IMU 0x30"
 +        : IsInputOnly
-+            ? "2.4G receiver 2345:E062 / EP81 (no IMU)"
++            ? "2.4G receiver / EP81 (no IMU)"
 +        : Kind == D10DeviceKind.WiredUsb
 +            ? "USB有线 / EP83"
 +            : "2.4G V0.5ae / C0-5A+C0-5C";
 +
-+    private static WinUsbDevice? TryOpenSwitchPro(Action<string> log)
++    private static WinUsbDevice? TryOpenSwitchPro(Action<string> log, string? exactInstanceId = null)
 +    {
 +        IReadOnlyList<string> paths = SwitchProHidTransport.EnumeratePaths();
++        if (exactInstanceId is not null)
++        {
++            paths = paths
++                .Where(x => SwitchProInstanceId(x).Equals(exactInstanceId, StringComparison.OrdinalIgnoreCase))
++                .ToArray();
++        }
++
 +        if (paths.Count == 0)
 +        {
 +            return null;
@@ -1265,10 +2282,37 @@ index 5599cd3..1e1cc00 100644
 +        log($"Backend auto-detected: Switch Pro HID ({(transport.IsBluetooth ? "Bluetooth" : "USB")}).");
 +        return new WinUsbDevice(transport);
 +    }
++
++    /// <summary>HID interface path to the device instance id form used by the device picker.</summary>
++    internal static string SwitchProInstanceId(string path)
++    {
++        string trimmed = path.StartsWith(@"\\?\", StringComparison.Ordinal) ? path[4..] : path;
++        int guidStart = trimmed.LastIndexOf("#{", StringComparison.Ordinal);
++        if (guidStart > 0)
++        {
++            trimmed = trimmed[..guidStart];
++        }
++
++        return trimmed.Replace('#', '\\').ToUpperInvariant();
++    }
  
      internal static WinUsbDevice OpenUnique(Action<string> log)
      {
-@@ -51,9 +107,15 @@ internal sealed class WinUsbDevice : IDisposable
+         ArgumentNullException.ThrowIfNull(log);
++
++        // Multi-controller: a Service started with --device opens only that controller.
++        if (D10Motion.Protocol.Ipc.D10DeviceScope.InstanceId is { } scopedId)
++        {
++            log($"Device scope: {scopedId}");
++            if (scopedId.StartsWith("HID\\", StringComparison.OrdinalIgnoreCase))
++            {
++                return TryOpenSwitchPro(log, scopedId) ?? throw new InvalidOperationException(
++                    // Same prefix as the unscoped "nothing connected" case: the runtime waits quietly.
++                    "No D10 WinUSB path was published for the selected Switch Pro controller " + scopedId);
++            }
++
++            return OpenExact(scopedId, log);
++        }
          IReadOnlyList<DevicePathRecord> candidates = DeviceInterfaceEnumerator.EnumerateD10Paths();
          if (candidates.Count == 0)
          {
@@ -1285,7 +2329,7 @@ index 5599cd3..1e1cc00 100644
          }
  
          var failures = new List<string>();
-@@ -342,6 +404,17 @@ internal sealed class WinUsbDevice : IDisposable
+@@ -342,6 +438,17 @@ internal sealed class WinUsbDevice : IDisposable
              _ = device.GetEp02OutputPipe();
  
              PipeRecord? ep83 = device.TryGetEp83InputPipe();
@@ -1303,7 +2347,33 @@ index 5599cd3..1e1cc00 100644
              if (ep83 is not null)
              {
                  device.Kind = D10DeviceKind.WiredUsb;
-@@ -432,6 +505,11 @@ internal sealed class WinUsbDevice : IDisposable
+@@ -351,8 +458,23 @@ internal sealed class WinUsbDevice : IDisposable
+                 return device;
+             }
+ 
+-            byte[] motionProbe = device.ReadVendorControl(0x5A, D10WirelessParser.MotionLength);
+-            byte[] mirrorProbe = device.ReadVendorControl(0x5C, D10WirelessParser.RfMirrorLength);
++            byte[] motionProbe;
++            byte[] mirrorProbe;
++            try
++            {
++                motionProbe = device.ReadVendorControl(0x5A, D10WirelessParser.MotionLength);
++                mirrorProbe = device.ReadVendorControl(0x5C, D10WirelessParser.RfMirrorLength);
++            }
++            catch (Exception ex)
++            {
++                // Some 045E:028E receivers (seen: serial 5F4A18B7) stall C0/5A and C0/5C like the
++                // 2345:E062 one: run them input-only (EP81 Xbox 360 report + EP02 rumble, no IMU).
++                device.Kind = D10DeviceKind.WiredUsb;
++                device.IsInputOnly = true;
++                log($"Backend auto-detected: 2.4G receiver without IMU (C0/5A stalled: {ex.Message}).");
++                return device;
++            }
++
+             if (!D10WirelessParser.TryParseMotion(
+                     motionProbe,
+                     D10SpecialButtons.Neutral,
+@@ -432,6 +554,11 @@ internal sealed class WinUsbDevice : IDisposable
  
      internal byte[] ReadVendorControl(byte request, int length)
      {
@@ -1315,7 +2385,7 @@ index 5599cd3..1e1cc00 100644
          if (length <= 0 || length > ushort.MaxValue)
          {
              throw new ArgumentOutOfRangeException(nameof(length));
-@@ -486,6 +564,13 @@ internal sealed class WinUsbDevice : IDisposable
+@@ -486,6 +613,13 @@ internal sealed class WinUsbDevice : IDisposable
                  nameof(payload));
          }
  
@@ -1329,7 +2399,7 @@ index 5599cd3..1e1cc00 100644
          PipeRecord pipe = GetEp02OutputPipe();
          lock (_writeGate)
          {
-@@ -513,6 +598,12 @@ internal sealed class WinUsbDevice : IDisposable
+@@ -513,6 +647,12 @@ internal sealed class WinUsbDevice : IDisposable
  
      internal void AbortPipe(PipeRecord pipe)
      {
@@ -1342,7 +2412,7 @@ index 5599cd3..1e1cc00 100644
          _ = NativeMethods.WinUsb_AbortPipe(pipe.InterfaceHandle, pipe.PipeId);
          _ = NativeMethods.CancelIoEx(_deviceHandle, IntPtr.Zero);
      }
-@@ -520,6 +611,12 @@ internal sealed class WinUsbDevice : IDisposable
+@@ -520,6 +660,12 @@ internal sealed class WinUsbDevice : IDisposable
      internal bool TryResetPipe(PipeRecord pipe, out int errorCode)
      {
          ThrowIfDisposed();
@@ -1355,7 +2425,7 @@ index 5599cd3..1e1cc00 100644
          if (NativeMethods.WinUsb_ResetPipe(pipe.InterfaceHandle, pipe.PipeId))
          {
              errorCode = 0;
-@@ -532,6 +629,12 @@ internal sealed class WinUsbDevice : IDisposable
+@@ -532,6 +678,12 @@ internal sealed class WinUsbDevice : IDisposable
  
      internal void CancelAllIo()
      {
@@ -1368,7 +2438,7 @@ index 5599cd3..1e1cc00 100644
          _ = NativeMethods.CancelIoEx(_deviceHandle, IntPtr.Zero);
      }
  
-@@ -587,6 +690,12 @@ internal sealed class WinUsbDevice : IDisposable
+@@ -587,6 +739,12 @@ internal sealed class WinUsbDevice : IDisposable
          }
  
          _disposed = true;
@@ -1381,10 +2451,437 @@ index 5599cd3..1e1cc00 100644
          foreach (PipeRecord pipe in Interfaces.SelectMany(x => x.Pipes).Where(x => x.IsIn))
          {
              _ = NativeMethods.WinUsb_AbortPipe(pipe.InterfaceHandle, pipe.PipeId);
+diff --git a/src/D10Motion.Core/Profiles/InputMappingRepository.cs b/src/D10Motion.Core/Profiles/InputMappingRepository.cs
+index cad0b12..7f91053 100644
+--- a/src/D10Motion.Core/Profiles/InputMappingRepository.cs
++++ b/src/D10Motion.Core/Profiles/InputMappingRepository.cs
+@@ -32,8 +32,7 @@ public sealed class InputMappingRepository
+     public InputMappingRepository(LogService log)
+     {
+         RootDirectory = Path.Combine(
+-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+-            "PadLab",
++            D10Motion.Protocol.Ipc.D10DeviceScope.DataRoot,
+             "service-cache");
+         LegacyRootDirectory = Path.Combine(
+             Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+diff --git a/src/D10Motion.Core/Profiles/MotionCalibrationRepository.cs b/src/D10Motion.Core/Profiles/MotionCalibrationRepository.cs
+index 2c34289..16fabdc 100644
+--- a/src/D10Motion.Core/Profiles/MotionCalibrationRepository.cs
++++ b/src/D10Motion.Core/Profiles/MotionCalibrationRepository.cs
+@@ -140,8 +140,8 @@ internal sealed class MotionCalibrationRepository
+         if (string.IsNullOrWhiteSpace(rootDirectoryOverride))
+         {
+             string localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+-            RootDirectory = Path.Combine(localAppData, "PadLab", "calibration", "v2");
+-            WirelessS4RootDirectory = Path.Combine(localAppData, "PadLab", "calibration", "v3");
++            RootDirectory = Path.Combine(D10Motion.Protocol.Ipc.D10DeviceScope.DataRoot, "calibration", "v2");
++            WirelessS4RootDirectory = Path.Combine(D10Motion.Protocol.Ipc.D10DeviceScope.DataRoot, "calibration", "v3");
+             WiredS4RootDirectory = WirelessS4RootDirectory;
+             _previousV5RootDirectory = Path.Combine(localAppData, "PadLab", "V5", "calibration", "v2");
+             _previousV5S4RootDirectory = Path.Combine(localAppData, "PadLab", "V5", "calibration", "v3");
+diff --git a/src/D10Motion.Core/Profiles/ProfileRepository.cs b/src/D10Motion.Core/Profiles/ProfileRepository.cs
+index 89fea0e..bd5d15e 100644
+--- a/src/D10Motion.Core/Profiles/ProfileRepository.cs
++++ b/src/D10Motion.Core/Profiles/ProfileRepository.cs
+@@ -36,8 +36,7 @@ public sealed class ProfileRepository
+     {
+         _log = log;
+         RootDirectory = Path.Combine(
+-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+-            "PadLab",
++            D10Motion.Protocol.Ipc.D10DeviceScope.DataRoot,
+             "service-cache");
+         ProfilesDirectory = Path.Combine(RootDirectory, "profiles");
+         DefaultProfilePath = Path.Combine(ProfilesDirectory, "Default.json");
+diff --git a/src/D10Motion.Core/Profiles/WiredAccelCalibrationRepository.cs b/src/D10Motion.Core/Profiles/WiredAccelCalibrationRepository.cs
+index 72bc0c0..db94180 100644
+--- a/src/D10Motion.Core/Profiles/WiredAccelCalibrationRepository.cs
++++ b/src/D10Motion.Core/Profiles/WiredAccelCalibrationRepository.cs
+@@ -122,7 +122,7 @@ internal sealed class WiredAccelCalibrationRepository
+         if (string.IsNullOrWhiteSpace(rootDirectoryOverride))
+         {
+             string localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+-            RootDirectory = Path.Combine(localAppData, "PadLab", "hardware-calibration", "wired-accel", "v1");
++            RootDirectory = Path.Combine(D10Motion.Protocol.Ipc.D10DeviceScope.DataRoot, "hardware-calibration", "wired-accel", "v1");
+             _previousV5RootDirectory = Path.Combine(localAppData, "PadLab", "V5", "hardware-calibration", "wired-accel", "v1");
+             _previousLocalRootDirectory = Path.Combine(localAppData, "D10MotionControl", "hardware-calibration", "wired-accel", "v1");
+         }
+diff --git a/src/D10Motion.Core/Profiles/WirelessAccelCalibrationRepository.cs b/src/D10Motion.Core/Profiles/WirelessAccelCalibrationRepository.cs
+index 955e559..87087b8 100644
+--- a/src/D10Motion.Core/Profiles/WirelessAccelCalibrationRepository.cs
++++ b/src/D10Motion.Core/Profiles/WirelessAccelCalibrationRepository.cs
+@@ -1,4 +1,4 @@
+-// Part of PadLab. Copyright (C) 2026 Murphy605 (original PadLab portions).
++﻿// Part of PadLab. Copyright (C) 2026 Murphy605 (original PadLab portions).
+ // SPDX-License-Identifier: GPL-3.0-only
+ // See LICENSE.txt and COPYRIGHT.txt; third-party notices remain applicable.
+ 
+@@ -117,7 +117,7 @@ internal sealed class WirelessAccelCalibrationRepository
+         if (string.IsNullOrWhiteSpace(rootDirectoryOverride))
+         {
+             string localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+-            RootDirectory = Path.Combine(localAppData, "PadLab", "hardware-calibration", "wireless-accel", "v1");
++            RootDirectory = Path.Combine(D10Motion.Protocol.Ipc.D10DeviceScope.DataRoot, "hardware-calibration", "wireless-accel", "v1");
+             _previousV5RootDirectory = Path.Combine(localAppData, "PadLab", "V5", "hardware-calibration", "wireless-accel", "v1");
+             _previousLocalRootDirectory = Path.Combine(localAppData, "D10MotionControl", "hardware-calibration", "wireless-accel", "v1");
+         }
+diff --git a/src/D10Motion.Core/Runtime/P0UWiredRuntime.cs b/src/D10Motion.Core/Runtime/P0UWiredRuntime.cs
+index 935d0b7..3b92049 100644
+--- a/src/D10Motion.Core/Runtime/P0UWiredRuntime.cs
++++ b/src/D10Motion.Core/Runtime/P0UWiredRuntime.cs
+@@ -2975,7 +2975,7 @@ public sealed class P0UWiredRuntime : IAsyncDisposable, IDisposable
+     }
+ 
+     private static string GetDiagnosticOutputRoot() =>
+-        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "PadLab", "diagnostics");
++        Path.Combine(D10Motion.Protocol.Ipc.D10DeviceScope.DataRoot, "diagnostics");
+ 
+     private static ulong ToUInt64(long value) => value <= 0 ? 0UL : checked((ulong)value);
+ 
+diff --git a/src/D10Motion.Protocol/Ipc/BatteryStatusStore.cs b/src/D10Motion.Protocol/Ipc/BatteryStatusStore.cs
+new file mode 100644
+index 0000000..b5f7895
+--- /dev/null
++++ b/src/D10Motion.Protocol/Ipc/BatteryStatusStore.cs
+@@ -0,0 +1,103 @@
++// Part of PadLab. Copyright (C) 2026 Murphy605 (original PadLab portions).
++// SPDX-License-Identifier: GPL-3.0-only
++// See LICENSE.txt and COPYRIGHT.txt; third-party notices remain applicable.
++
++using System.Globalization;
++
++namespace D10Motion.Protocol.Ipc;
++
++/// <summary>Battery level as the controller reports it (Switch Pro report 0x30, byte 2).</summary>
++public enum BatteryLevel
++{
++    Empty = 0,
++    Critical = 2,
++    Low = 4,
++    Medium = 6,
++    Full = 8
++}
++
++public sealed record BatteryStatus(BatteryLevel Level, bool Charging, DateTimeOffset UpdatedUtc)
++{
++    /// <summary>Approximate percentage for display (the controller only reports five steps).</summary>
++    public int Percent => Level switch
++    {
++        BatteryLevel.Full => 100,
++        BatteryLevel.Medium => 75,
++        BatteryLevel.Low => 50,
++        BatteryLevel.Critical => 25,
++        _ => 5
++    };
++}
++
++/// <summary>
++/// The Service writes the battery level of its controller to battery.txt in the controller's data
++/// folder; the GUI and the device picker read it. A file keeps this out of the IPC contract, so
++/// GUIs and Services of different builds never disagree about it.
++/// </summary>
++public static class BatteryStatusStore
++{
++    private const string FileName = "battery.txt";
++    private static readonly TimeSpan StaleAfter = TimeSpan.FromSeconds(20);
++
++    public static void Write(string dataRoot, BatteryLevel level, bool charging)
++    {
++        try
++        {
++            Directory.CreateDirectory(dataRoot);
++            string path = Path.Combine(dataRoot, FileName);
++            string temporary = path + "." + Environment.ProcessId + ".tmp";
++            File.WriteAllText(
++                temporary,
++                string.Join(";",
++                    ((int)level).ToString(CultureInfo.InvariantCulture),
++                    charging ? "1" : "0",
++                    DateTimeOffset.UtcNow.ToUnixTimeSeconds().ToString(CultureInfo.InvariantCulture)));
++            File.Move(temporary, path, overwrite: true);
++        }
++        catch
++        {
++            // Battery display is informational; never disturb the input path for it.
++        }
++    }
++
++    public static void Clear(string dataRoot)
++    {
++        try { File.Delete(Path.Combine(dataRoot, FileName)); } catch { }
++    }
++
++    public static BatteryStatus? Read(string dataRoot)
++    {
++        try
++        {
++            string path = Path.Combine(dataRoot, FileName);
++            if (!File.Exists(path))
++            {
++                return null;
++            }
++
++            string[] parts = File.ReadAllText(path).Trim().Split(';');
++            if (parts.Length != 3 ||
++                !int.TryParse(parts[0], NumberStyles.Integer, CultureInfo.InvariantCulture, out int level) ||
++                !long.TryParse(parts[2], NumberStyles.Integer, CultureInfo.InvariantCulture, out long seconds))
++            {
++                return null;
++            }
++
++            var updated = DateTimeOffset.FromUnixTimeSeconds(seconds);
++            if (DateTimeOffset.UtcNow - updated > StaleAfter)
++            {
++                return null;
++            }
++
++            return new BatteryStatus((BatteryLevel)Math.Clamp(level & ~1, 0, 8), parts[1] == "1", updated);
++        }
++        catch
++        {
++            return null;
++        }
++    }
++
++    /// <summary>Battery of another controller (used by the device picker).</summary>
++    public static BatteryStatus? ReadFor(string instanceId) =>
++        Read(Path.Combine(D10DeviceScope.GlobalDataRoot, "devices", D10DeviceScope.KeyFor(instanceId)));
++}
+diff --git a/src/D10Motion.Protocol/Ipc/D10DeviceScope.cs b/src/D10Motion.Protocol/Ipc/D10DeviceScope.cs
+new file mode 100644
+index 0000000..bf609e3
+--- /dev/null
++++ b/src/D10Motion.Protocol/Ipc/D10DeviceScope.cs
+@@ -0,0 +1,169 @@
++// Part of PadLab. Copyright (C) 2026 Murphy605 (original PadLab portions).
++// SPDX-License-Identifier: GPL-3.0-only
++// See LICENSE.txt and COPYRIGHT.txt; third-party notices remain applicable.
++
++using System.Security.Cryptography;
++using System.Text;
++
++namespace D10Motion.Protocol.Ipc;
++
++/// <summary>
++/// Multi-controller support: every controller gets its own Service and GUI process, started
++/// with <c>--device &lt;InstanceId&gt;</c>. The scope isolates everything that belongs to one
++/// controller: the IPC pipe, the single-instance mutexes and the per-device data folder
++/// (profiles, mappings, calibrations, logs). Without <c>--device</c> nothing is scoped and the
++/// original single-controller names and folders are used.
++/// </summary>
++public static class D10DeviceScope
++{
++    public const string DeviceArgument = "--device";
++
++    private static string? _instanceId;
++
++    /// <summary>The device instance id this process is bound to, or null when unscoped.</summary>
++    public static string? InstanceId => _instanceId;
++
++    public static bool IsScoped => _instanceId is not null;
++
++    /// <summary>Short stable key derived from the instance id (empty when unscoped).</summary>
++    public static string Key => _instanceId is null ? string.Empty : KeyFor(_instanceId);
++
++    /// <summary>Reads <c>--device &lt;id&gt;</c> from the command line. Call once at process start.</summary>
++    public static void Initialize(IReadOnlyList<string> args)
++    {
++        ArgumentNullException.ThrowIfNull(args);
++        for (int index = 0; index < args.Count - 1; index++)
++        {
++            if (args[index].Equals(DeviceArgument, StringComparison.OrdinalIgnoreCase) &&
++                !string.IsNullOrWhiteSpace(args[index + 1]))
++            {
++                _instanceId = args[index + 1].Trim();
++                return;
++            }
++        }
++    }
++
++    public static string KeyFor(string instanceId)
++    {
++        byte[] hash = SHA256.HashData(Encoding.UTF8.GetBytes(instanceId.Trim().ToUpperInvariant()));
++        return Convert.ToHexString(hash, 0, 6).ToLowerInvariant();
++    }
++
++    /// <summary>Appends the device key to a pipe or mutex name when this process is scoped.</summary>
++    public static string Scope(string name) => IsScoped ? name + ".dev-" + Key : name;
++
++    /// <summary>Same as <see cref="Scope"/> for an explicit device (used by the device picker).</summary>
++    public static string ScopeFor(string name, string instanceId) => name + ".dev-" + KeyFor(instanceId);
++
++    public static string GlobalDataRoot => Path.Combine(
++        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
++        "PadLab");
++
++    /// <summary>
++    /// Root for per-controller data. Unscoped: %LOCALAPPDATA%\PadLab (original layout).
++    /// Scoped: %LOCALAPPDATA%\PadLab\devices\&lt;key&gt;, seeded once from the original layout
++    /// so the first controller keeps the settings it had before multi-controller support.
++    /// </summary>
++    public static string DataRoot
++    {
++        get
++        {
++            if (!IsScoped)
++            {
++                return GlobalDataRoot;
++            }
++
++            string root = Path.Combine(GlobalDataRoot, "devices", Key);
++            EnsureSeeded(root);
++            return root;
++        }
++    }
++
++    private static readonly object SeedGate = new();
++    private static bool _seeded;
++
++    // Files and folders that belong to a controller; global UI preferences and Device Setup
++    // state stay in the shared root.
++    private static readonly string[] SeedFiles =
++    {
++        "ProfileWorkspace.Engineering.v2.json",
++        "ProfileWorkspace.Engineering.v2.json.previous-good"
++    };
++
++    private static readonly string[] SeedDirectories =
++    {
++        "service-cache",
++        "calibration",
++        "hardware-calibration"
++    };
++
++    private static void EnsureSeeded(string root)
++    {
++        lock (SeedGate)
++        {
++            if (_seeded)
++            {
++                return;
++            }
++
++            _seeded = true;
++            try
++            {
++                if (Directory.Exists(root))
++                {
++                    return;
++                }
++
++                string staging = root + ".seed-" + Environment.ProcessId;
++                Directory.CreateDirectory(staging);
++                foreach (string file in SeedFiles)
++                {
++                    string source = Path.Combine(GlobalDataRoot, file);
++                    if (File.Exists(source))
++                    {
++                        File.Copy(source, Path.Combine(staging, file), overwrite: true);
++                    }
++                }
++
++                foreach (string directory in SeedDirectories)
++                {
++                    string source = Path.Combine(GlobalDataRoot, directory);
++                    if (Directory.Exists(source))
++                    {
++                        CopyDirectory(source, Path.Combine(staging, directory));
++                    }
++                }
++
++                File.WriteAllText(Path.Combine(staging, "device.txt"), _instanceId);
++                try
++                {
++                    Directory.Move(staging, root);
++                }
++                catch (IOException) when (Directory.Exists(root))
++                {
++                    // The Service and GUI of the same controller raced; the other copy won.
++                    Directory.Delete(staging, recursive: true);
++                }
++            }
++            catch
++            {
++                // Seeding is a convenience; the repositories create empty defaults if it fails.
++                Directory.CreateDirectory(root);
++            }
++        }
++    }
++
++    private static void CopyDirectory(string source, string destination)
++    {
++        Directory.CreateDirectory(destination);
++        foreach (string file in Directory.GetFiles(source))
++        {
++            File.Copy(file, Path.Combine(destination, Path.GetFileName(file)), overwrite: true);
++        }
++
++        foreach (string directory in Directory.GetDirectories(source))
++        {
++            CopyDirectory(directory, Path.Combine(destination, Path.GetFileName(directory)));
++        }
++    }
++}
+diff --git a/src/D10Motion.Protocol/Ipc/D10PipeClient.cs b/src/D10Motion.Protocol/Ipc/D10PipeClient.cs
+index 56aa381..b1d5444 100644
+--- a/src/D10Motion.Protocol/Ipc/D10PipeClient.cs
++++ b/src/D10Motion.Protocol/Ipc/D10PipeClient.cs
+@@ -53,7 +53,7 @@ public sealed class D10PipeClient : IAsyncDisposable
+         DisconnectCore();
+         var pipe = new NamedPipeClientStream(
+             ".",
+-            D10PipeProtocol.PipeName,
++            D10DeviceScope.Scope(D10PipeProtocol.PipeName),
+             PipeDirection.InOut,
+             PipeOptions.Asynchronous);
+ 
+diff --git a/src/D10Motion.Service/NamedPipeServiceHost.cs b/src/D10Motion.Service/NamedPipeServiceHost.cs
+index 475fb65..3751903 100644
+--- a/src/D10Motion.Service/NamedPipeServiceHost.cs
++++ b/src/D10Motion.Service/NamedPipeServiceHost.cs
+@@ -35,7 +35,7 @@ internal sealed class NamedPipeServiceHost
+                 }
+ 
+                 var pipe = new NamedPipeServerStream(
+-                    D10PipeProtocol.PipeName,
++                    D10DeviceScope.Scope(D10PipeProtocol.PipeName),
+                     PipeDirection.InOut,
+                     MaxClients,
+                     PipeTransmissionMode.Byte,
+diff --git a/src/D10Motion.Service/Program.cs b/src/D10Motion.Service/Program.cs
+index 7e0d44a..9f3ba1a 100644
+--- a/src/D10Motion.Service/Program.cs
++++ b/src/D10Motion.Service/Program.cs
+@@ -17,13 +17,16 @@ internal static class Program
+ 
+     private static async Task<int> Main(string[] args)
+     {
+-        using var singleInstance = new Mutex(true, ServiceSingletonMutexName, out var createdNew);
++        // Multi-controller: "--device <InstanceId>" binds this Service to one controller and
++        // scopes its pipe, mutexes and data folder, so several Services can run side by side.
++        D10Motion.Protocol.Ipc.D10DeviceScope.Initialize(args);
++        using var singleInstance = new Mutex(true, D10Motion.Protocol.Ipc.D10DeviceScope.Scope(ServiceSingletonMutexName), out var createdNew);
+         if (!createdNew)
+         {
+             return MachineOwnerUnavailableExitCode;
+         }
+ 
+-        using var startupBarrier = new Mutex(false, ServiceStartupMutexName);
++        using var startupBarrier = new Mutex(false, D10Motion.Protocol.Ipc.D10DeviceScope.Scope(ServiceStartupMutexName));
+         bool ownsStartupBarrier;
+         try { ownsStartupBarrier = startupBarrier.WaitOne(0); }
+         catch (AbandonedMutexException) { ownsStartupBarrier = true; }
 diff --git a/src/PadLab.V5.Core/CompatibilityProbe.cs b/src/PadLab.V5.Core/CompatibilityProbe.cs
-index 8be5e17..d6e47d2 100644
+index 8be5e17..e8f0030 100644
 --- a/src/PadLab.V5.Core/CompatibilityProbe.cs
 +++ b/src/PadLab.V5.Core/CompatibilityProbe.cs
+@@ -1,4 +1,4 @@
+-// Part of PadLab. Copyright (C) 2026 Murphy605 (original PadLab portions).
++﻿// Part of PadLab. Copyright (C) 2026 Murphy605 (original PadLab portions).
+ // SPDX-License-Identifier: GPL-3.0-only
+ // See LICENSE.txt and COPYRIGHT.txt; third-party notices remain applicable.
+ 
 @@ -8,6 +8,9 @@ public static class CompatibilityProbe
  {
      private static readonly byte[] D10Header = { 0x04, 0x1B, 0x74, 0x06 };
@@ -1395,7 +2892,7 @@ index 8be5e17..d6e47d2 100644
      public static CompatibilityResult ProbeExact(string instanceId)
      {
          ArgumentException.ThrowIfNullOrWhiteSpace(instanceId);
-@@ -21,6 +24,11 @@ public static class CompatibilityProbe
+@@ -21,10 +24,15 @@ public static class CompatibilityProbe
                  return Unproven(instanceId, "Required IF0/EP81 + IF0/EP02 topology was not found.");
              }
  
@@ -1407,6 +2904,11 @@ index 8be5e17..d6e47d2 100644
              PipeRecord? ep83 = device.FindPipe(2, 0x83, true);
              return ep83 is not null
                  ? ProbeWired(device, ep83)
+-                : ProbeReceiver(device);
++                : ProbeReceiver(device, ep81);
+         }
+         catch (Exception ex) when (ex is IOException or InvalidOperationException or System.ComponentModel.Win32Exception)
+         {
 @@ -59,7 +67,12 @@ public static class CompatibilityProbe
  
              receivedNonzero++;
@@ -1421,10 +2923,11 @@ index 8be5e17..d6e47d2 100644
              {
                  return new CompatibilityResult(
                      CompatibilityStatus.CompatibleWired,
-@@ -87,6 +100,35 @@ public static class CompatibilityProbe
+@@ -87,15 +100,46 @@ public static class CompatibilityProbe
              "Bounded EP83 probe was inconclusive. " + string.Join(" | ", invalidFrames.Concat(transportFailures)));
      }
  
+-    private static CompatibilityResult ProbeReceiver(WinUsbExactDevice device)
 +    // 2345:E062 receiver: standard Xbox 360 input report on EP81 (00 14 ...), no IMU channel.
 +    private static CompatibilityResult ProbeInputOnlyReceiver(WinUsbExactDevice device, PipeRecord ep81)
 +    {
@@ -1454,13 +2957,32 @@ index 8be5e17..d6e47d2 100644
 +        return Unproven(device.Path.InstanceId, "Receiver EP81 probe was inconclusive. " + string.Join(" | ", failures));
 +    }
 +
-     private static CompatibilityResult ProbeReceiver(WinUsbExactDevice device)
++    private static CompatibilityResult ProbeReceiver(WinUsbExactDevice device, PipeRecord ep81)
      {
          try
+         {
+             _ = device.ControlRead(0x5A, 12);
+         }
+-        catch (Exception ex)
++        catch (Exception)
+         {
+-            return Unproven(device.Path.InstanceId, $"C0/5A failed: {ex.Message}");
++            // Some 045E:028E receivers stall C0/5A (no IMU channel), like 2345:E062: accept them
++            // as input-only when EP81 carries the standard Xbox 360 report.
++            return ProbeInputOnlyReceiver(device, ep81);
+         }
+ 
+         try
 diff --git a/src/PadLab.V5.Core/DeviceObserver.cs b/src/PadLab.V5.Core/DeviceObserver.cs
-index 44e42ab..69760f5 100644
+index 44e42ab..45998f9 100644
 --- a/src/PadLab.V5.Core/DeviceObserver.cs
 +++ b/src/PadLab.V5.Core/DeviceObserver.cs
+@@ -1,4 +1,4 @@
+-// Part of PadLab. Copyright (C) 2026 Murphy605 (original PadLab portions).
++﻿// Part of PadLab. Copyright (C) 2026 Murphy605 (original PadLab portions).
+ // SPDX-License-Identifier: GPL-3.0-only
+ // See LICENSE.txt and COPYRIGHT.txt; third-party notices remain applicable.
+ 
 @@ -104,18 +104,14 @@ public static class DeviceObserver
  
          string infLeaf = Path.GetFileName(target.DriverInfPath ?? string.Empty);
@@ -1482,6 +3004,50 @@ index 44e42ab..69760f5 100644
          bool officialBinding = healthy && hasExactHardwareId && officialInf;
  
          if (officialBinding && !target.HasP0UInterface)
+@@ -281,6 +277,29 @@ public static class DeviceObserver
+             uint devInst,
+             int flags);
+ 
++        [DllImport("cfgmgr32.dll")]
++        private static extern int CM_Get_Parent(out uint parentDevInst, uint devInst, int flags);
++
++        [DllImport("cfgmgr32.dll", CharSet = CharSet.Unicode)]
++        private static extern int CM_Get_Device_IDW(uint devInst, char[] buffer, int bufferLength, int flags);
++
++        private static bool IsVirtualBusDevice(uint devInst)
++        {
++            if (CM_Get_Parent(out uint parent, devInst, 0) != CrSuccess)
++            {
++                return false;
++            }
++
++            char[] buffer = new char[400];
++            if (CM_Get_Device_IDW(parent, buffer, buffer.Length, 0) != CrSuccess)
++            {
++                return false;
++            }
++
++            string parentId = new string(buffer).TrimEnd('\0');
++            return parentId.StartsWith("ROOT" + System.IO.Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase);
++        }
++
+         internal sealed record DeviceRecord(
+             string InstanceId,
+             Guid ClassGuid,
+@@ -317,6 +336,13 @@ public static class DeviceObserver
+                     }
+ 
+                     string instanceId = GetInstanceId(set, ref data);
++                    if (IsVirtualBusDevice(data.DevInst))
++                    {
++                        // ViGEm's virtual Xbox 360 pad (created by PadLab itself) reports the same
++                        // USB\VID_045E&PID_028E id as a real D10 but hangs off a ROOT bus node.
++                        continue;
++                    }
++
+                     int statusResult = CM_Get_DevNode_Status(out _, out uint problem, data.DevInst, 0);
+                     bool missingDriver = statusResult == CrSuccess && problem == 28 && V5InstanceId.IsTopLevelCandidate(instanceId);
+                     ObservationValue<string> service = missingDriver
 diff --git a/src/PadLab.V5.Core/DriverMutation.cs b/src/PadLab.V5.Core/DriverMutation.cs
 index 3f9b30a..988fccf 100644
 --- a/src/PadLab.V5.Core/DriverMutation.cs
@@ -1836,3 +3402,50 @@ index 0000000..ff26b34
 +    [return: MarshalAs(UnmanagedType.Bool)]
 +    private static extern bool SetupDiDestroyDeviceInfoList(IntPtr set);
 +}
+diff --git a/src/PadLab.V5.Standalone/App.xaml.cs b/src/PadLab.V5.Standalone/App.xaml.cs
+index 836d5cb..2443f96 100644
+--- a/src/PadLab.V5.Standalone/App.xaml.cs
++++ b/src/PadLab.V5.Standalone/App.xaml.cs
+@@ -118,6 +118,16 @@ public partial class App : Application
+                 continue;
+             }
+ 
++            if (integrated && args[index].Equals("--setup-target", StringComparison.OrdinalIgnoreCase) && index + 1 < args.Length)
++            {
++                // Multi-controller: the device picker names the controller whose card was clicked.
++                if (!V5InstanceId.IsTopLevelCandidate(args[index + 1]))
++                    return false;
++                global::PadLab.V5.Standalone.MainWindow.SetupTargetInstanceId = args[index + 1];
++                index += 2;
++                continue;
++            }
++
+             if (integrated && args[index].Equals("--restore-target", StringComparison.OrdinalIgnoreCase) && index + 1 < args.Length)
+             {
+                 if (!V5InstanceId.IsTopLevelCandidate(args[index + 1]))
+diff --git a/src/PadLab.V5.Standalone/MainWindow.xaml.cs b/src/PadLab.V5.Standalone/MainWindow.xaml.cs
+index 4da3695..6d87977 100644
+--- a/src/PadLab.V5.Standalone/MainWindow.xaml.cs
++++ b/src/PadLab.V5.Standalone/MainWindow.xaml.cs
+@@ -60,6 +60,12 @@ public partial class MainWindow : Window
+     private readonly bool _integrated;
+     private readonly string _integratedRestoreTargetInstanceId;
+ 
++    /// <summary>
++    /// Multi-controller: the controller chosen in the device picker. When set, other verified
++    /// controllers are ignored, so setting up a second controller never acts on the first one.
++    /// </summary>
++    internal static string SetupTargetInstanceId { get; set; } = string.Empty;
++
+     public MainWindow() : this(suppressStartupRefresh: false, integrated: false, restoreTargetInstanceId: string.Empty)
+     {
+     }
+@@ -493,6 +499,8 @@ public partial class MainWindow : Window
+                     .ToHashSet(StringComparer.OrdinalIgnoreCase);
+             DeviceCandidate[] presentVerified = candidates
+                 .Where(x => verifiedIds.Contains(x.InstanceId))
++                .Where(x => string.IsNullOrEmpty(SetupTargetInstanceId) ||
++                            x.InstanceId.Equals(SetupTargetInstanceId, StringComparison.OrdinalIgnoreCase))
+                 .ToArray();
+ 
+             if (presentVerified.Length > 1)

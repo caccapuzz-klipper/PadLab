@@ -122,7 +122,7 @@ internal sealed class WiredAccelCalibrationRepository
         if (string.IsNullOrWhiteSpace(rootDirectoryOverride))
         {
             string localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-            RootDirectory = Path.Combine(localAppData, "PadLab", "hardware-calibration", "wired-accel", "v1");
+            RootDirectory = Path.Combine(D10Motion.Protocol.Ipc.D10DeviceScope.DataRoot, "hardware-calibration", "wired-accel", "v1");
             _previousV5RootDirectory = Path.Combine(localAppData, "PadLab", "V5", "hardware-calibration", "wired-accel", "v1");
             _previousLocalRootDirectory = Path.Combine(localAppData, "D10MotionControl", "hardware-calibration", "wired-accel", "v1");
         }

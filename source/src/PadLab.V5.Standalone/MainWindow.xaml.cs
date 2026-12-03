@@ -60,6 +60,12 @@ public partial class MainWindow : Window
     private readonly bool _integrated;
     private readonly string _integratedRestoreTargetInstanceId;
 
+    /// <summary>
+    /// Multi-controller: the controller chosen in the device picker. When set, other verified
+    /// controllers are ignored, so setting up a second controller never acts on the first one.
+    /// </summary>
+    internal static string SetupTargetInstanceId { get; set; } = string.Empty;
+
     public MainWindow() : this(suppressStartupRefresh: false, integrated: false, restoreTargetInstanceId: string.Empty)
     {
     }
@@ -493,6 +499,8 @@ public partial class MainWindow : Window
                     .ToHashSet(StringComparer.OrdinalIgnoreCase);
             DeviceCandidate[] presentVerified = candidates
                 .Where(x => verifiedIds.Contains(x.InstanceId))
+                .Where(x => string.IsNullOrEmpty(SetupTargetInstanceId) ||
+                            x.InstanceId.Equals(SetupTargetInstanceId, StringComparison.OrdinalIgnoreCase))
                 .ToArray();
 
             if (presentVerified.Length > 1)

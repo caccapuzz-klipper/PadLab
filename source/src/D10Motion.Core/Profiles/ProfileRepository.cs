@@ -36,8 +36,7 @@ public sealed class ProfileRepository
     {
         _log = log;
         RootDirectory = Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "PadLab",
+            D10Motion.Protocol.Ipc.D10DeviceScope.DataRoot,
             "service-cache");
         ProfilesDirectory = Path.Combine(RootDirectory, "profiles");
         DefaultProfilePath = Path.Combine(ProfilesDirectory, "Default.json");

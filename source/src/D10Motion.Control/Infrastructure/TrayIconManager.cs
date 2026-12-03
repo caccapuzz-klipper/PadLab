@@ -1,4 +1,4 @@
-// Part of PadLab. Copyright (C) 2026 Murphy605 (original PadLab portions).
+﻿// Part of PadLab. Copyright (C) 2026 Murphy605 (original PadLab portions).
 // SPDX-License-Identifier: GPL-3.0-only
 // See LICENSE.txt and COPYRIGHT.txt; third-party notices remain applicable.
 
@@ -94,6 +94,12 @@ public sealed class TrayIconManager : IDisposable
         ThrowIfDisposed();
         _openItem.Text = LocalizationService.GetText("Loc.B4.Tray.Open", "打开主界面");
         _exitItem.Text = LocalizationService.GetText("Loc.B4.Tray.Exit", "退出程序");
+    }
+
+    /// <summary>Multi-controller: each controller has its own tray icon, named after it.</summary>
+    public void SetToolTip(string text)
+    {
+        _notifyIcon.Text = text.Length > 63 ? text[..63] : text;
     }
 
     public void Show()

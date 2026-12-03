@@ -1,4 +1,4 @@
-// Part of PadLab. Copyright (C) 2026 Murphy605 (original PadLab portions).
+﻿// Part of PadLab. Copyright (C) 2026 Murphy605 (original PadLab portions).
 // SPDX-License-Identifier: GPL-3.0-only
 // See LICENSE.txt and COPYRIGHT.txt; third-party notices remain applicable.
 
@@ -32,7 +32,7 @@ public static class CompatibilityProbe
             PipeRecord? ep83 = device.FindPipe(2, 0x83, true);
             return ep83 is not null
                 ? ProbeWired(device, ep83)
-                : ProbeReceiver(device);
+                : ProbeReceiver(device, ep81);
         }
         catch (Exception ex) when (ex is IOException or InvalidOperationException or System.ComponentModel.Win32Exception)
         {
@@ -129,15 +129,17 @@ public static class CompatibilityProbe
         return Unproven(device.Path.InstanceId, "Receiver EP81 probe was inconclusive. " + string.Join(" | ", failures));
     }
 
-    private static CompatibilityResult ProbeReceiver(WinUsbExactDevice device)
+    private static CompatibilityResult ProbeReceiver(WinUsbExactDevice device, PipeRecord ep81)
     {
         try
         {
             _ = device.ControlRead(0x5A, 12);
         }
-        catch (Exception ex)
+        catch (Exception)
         {
-            return Unproven(device.Path.InstanceId, $"C0/5A failed: {ex.Message}");
+            // Some 045E:028E receivers stall C0/5A (no IMU channel), like 2345:E062: accept them
+            // as input-only when EP81 carries the standard Xbox 360 report.
+            return ProbeInputOnlyReceiver(device, ep81);
         }
 
         try

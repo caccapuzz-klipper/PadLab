@@ -421,6 +421,7 @@ public partial class MainWindow : Window
         _viewModel = viewModel ?? throw new ArgumentNullException(nameof(viewModel));
         _localizationService = localizationService ?? throw new ArgumentNullException(nameof(localizationService));
         DataContext = viewModel;
+        InitializeDeviceScopeChrome();
         InitializeVibrationPage();
         _viewModel.InputMapping.EngineeringWorkspaceSaveHandler = PersistEngineeringWorkspaceAuthorityAsync;
         _viewModel.InputMapping.EngineeringWorkspaceDeferredSaveHandler = PersistEngineeringDeferredInputMappingAuthorityAsync;
@@ -435,6 +436,10 @@ public partial class MainWindow : Window
             () => Dispatcher.Invoke(RestoreFromTray),
             () => Dispatcher.Invoke(() => { _ = ExitApplicationAsync(); }));
         _trayIcon.Show();
+        if (D10Motion.Protocol.Ipc.D10DeviceScope.InstanceId is { } scopedId)
+        {
+            _trayIcon.SetToolTip("PadLab — " + DescribeScopedDevice(scopedId));
+        }
 
         IsVisibleChanged += (_, _) => UpdateLivePreviewSubscription();
         StateChanged += (_, _) => UpdateLivePreviewSubscription();
@@ -6598,6 +6603,63 @@ public partial class MainWindow : Window
         CloseTransientMappingPopups();
         Hide();
         _trayIcon.Show();
+    }
+
+    /// <summary>Multi-controller: brings this device window back when its picker card is clicked.</summary>
+    internal void ActivateFromDevicePicker() => RestoreFromTray();
+
+    private void OnDevicesButtonClick(object sender, RoutedEventArgs e)
+    {
+        // Behaves like switching tab: the device list takes this window's place and this window
+        // goes to the tray (its controller keeps running) until its card is clicked again.
+        Rect bounds = WindowState == WindowState.Normal ? new Rect(Left, Top, ActualWidth, ActualHeight) : RestoreBounds;
+        DeviceCatalog.ShowPicker(bounds);
+        MinimizeToTray();
+    }
+
+    private void InitializeDeviceScopeChrome()
+    {
+        if (!D10Motion.Protocol.Ipc.D10DeviceScope.IsScoped)
+        {
+            return;
+        }
+
+        bool english = string.Equals(
+            _localizationService.CurrentLanguageCode,
+            D10MotionControl.Localization.LanguagePreferenceStore.EnglishLanguageCode,
+            StringComparison.Ordinal);
+        DevicesButton.Content = english ? "← All devices" : "← 全部设备";
+        DevicesButton.ToolTip = D10Motion.Protocol.Ipc.D10DeviceScope.InstanceId;
+        DevicesButton.Visibility = Visibility.Visible;
+        Title = "PadLab — " + DescribeScopedDevice(D10Motion.Protocol.Ipc.D10DeviceScope.InstanceId!);
+
+        // Battery level published by this controller's Service (Switch mode only).
+        string dataRoot = D10Motion.Protocol.Ipc.D10DeviceScope.DataRoot;
+        var batteryTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(3) };
+        void UpdateBattery()
+        {
+            D10Motion.Protocol.Ipc.BatteryStatus? battery = D10Motion.Protocol.Ipc.BatteryStatusStore.Read(dataRoot);
+            BatteryText.Visibility = battery is null ? Visibility.Collapsed : Visibility.Visible;
+            if (battery is not null)
+            {
+                BatteryText.Text = DevicePickerWindow.FormatBattery(battery, english);
+                BatteryText.SetResourceReference(
+                    TextBlock.ForegroundProperty,
+                    battery.Level <= D10Motion.Protocol.Ipc.BatteryLevel.Critical ? "DangerBrush" : "SuccessBrush");
+            }
+        }
+
+        batteryTimer.Tick += (_, _) => UpdateBattery();
+        batteryTimer.Start();
+        UpdateBattery();
+    }
+
+    private static string DescribeScopedDevice(string id)
+    {
+        if (id.Contains("VID_2345&PID_E062", StringComparison.OrdinalIgnoreCase)) return "D10 (2.4 GHz receiver)";
+        if (id.StartsWith("HID", StringComparison.OrdinalIgnoreCase)) return "D10 (Switch Pro mode)";
+        if (id.Contains("VID_11C0", StringComparison.OrdinalIgnoreCase)) return "D10 (USB)";
+        return "D10 (Xbox mode)";
     }
 
     private void RestoreFromTray()

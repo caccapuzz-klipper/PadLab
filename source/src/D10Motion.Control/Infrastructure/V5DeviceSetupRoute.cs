@@ -56,11 +56,28 @@ public sealed class V5DeviceSetupRoute
         IReadOnlyList<DeviceCandidate> candidates = await Task.Run(DeviceObserver.EnumerateCandidates, cancellationToken);
         cancellationToken.ThrowIfCancellationRequested();
 
-        if (candidates.Count == 0)
+        // Multi-controller: a GUI started with --device only ever sees its own controller.
+        string? scopedId = D10Motion.Protocol.Ipc.D10DeviceScope.InstanceId;
+        bool scopedToSwitchPro = scopedId is not null && IsSwitchProInstanceId(scopedId);
+        if (scopedId is not null)
+        {
+            candidates = candidates
+                .Where(x => x.InstanceId.Equals(scopedId, StringComparison.OrdinalIgnoreCase))
+                .ToArray();
+        }
+
+        if (candidates.Count == 0 && (scopedId is null || scopedToSwitchPro))
         {
             // No D10 in Xbox/WinUSB mode: a D10 in Switch mode (Pro Controller HID) needs no
             // driver change and is opened by the runtime directly, so route it to the P0U backend.
             IReadOnlyList<string> switchProPaths = await Task.Run(SwitchProPresence.EnumeratePaths, cancellationToken);
+            if (scopedId is not null)
+            {
+                switchProPaths = switchProPaths
+                    .Where(x => SwitchProPresence.ToInstanceId(x).Equals(scopedId, StringComparison.OrdinalIgnoreCase))
+                    .ToArray();
+            }
+
             if (switchProPaths.Count > 0)
             {
                 string path = switchProPaths[0];
@@ -145,6 +162,9 @@ public sealed class V5DeviceSetupRoute
             devices);
     }
 
+    public static bool IsSwitchProInstanceId(string instanceId) =>
+        instanceId.StartsWith("HID\\", StringComparison.OrdinalIgnoreCase);
+
     internal static V5PassiveDriverBinding ClassifyPassiveBinding(DeviceCandidate target, out string error)
     {
         error = string.Empty;
@@ -182,7 +202,7 @@ public sealed class V5DeviceSetupRoute
         return V5PassiveDriverBinding.Other;
     }
 
-    public DeviceSetupLaunchResult LaunchIntegrated(string? restoreTargetInstanceId = null, string? languageCode = null, bool darkMode = false)
+    public DeviceSetupLaunchResult LaunchIntegrated(string? restoreTargetInstanceId = null, string? languageCode = null, bool darkMode = false, string? setupTargetInstanceId = null)
     {
         string executable = Path.Combine(AppContext.BaseDirectory, "PadLab.V5.Standalone.exe");
         if (!File.Exists(executable))
@@ -204,6 +224,11 @@ public sealed class V5DeviceSetupRoute
         }
         if (darkMode)
             startInfo.ArgumentList.Add("--dark-mode");
+        if (!string.IsNullOrWhiteSpace(setupTargetInstanceId))
+        {
+            startInfo.ArgumentList.Add("--setup-target");
+            startInfo.ArgumentList.Add(setupTargetInstanceId);
+        }
         if (!string.IsNullOrWhiteSpace(restoreTargetInstanceId))
         {
             startInfo.ArgumentList.Add("--restore-target");

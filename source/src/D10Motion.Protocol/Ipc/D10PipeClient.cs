@@ -53,7 +53,7 @@ public sealed class D10PipeClient : IAsyncDisposable
         DisconnectCore();
         var pipe = new NamedPipeClientStream(
             ".",
-            D10PipeProtocol.PipeName,
+            D10DeviceScope.Scope(D10PipeProtocol.PipeName),
             PipeDirection.InOut,
             PipeOptions.Asynchronous);
 

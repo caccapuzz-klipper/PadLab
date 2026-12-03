@@ -1374,7 +1374,12 @@ internal sealed class MotionSteeringEngine : IAsyncDisposable
         byte[] buffer = new byte[400];
         var failureBreaker = new UsbSessionFailureCircuitBreaker();
         long previousMotionQpc = 0;
+        string batteryRoot = D10Motion.Protocol.Ipc.D10DeviceScope.DataRoot;
+        int lastBatteryByte = -1;
+        long lastBatteryWriteQpc = 0;
 
+        try
+        {
         while (!_stop.IsCancellationRequested)
         {
             int length;
@@ -1417,6 +1422,24 @@ internal sealed class MotionSteeringEngine : IAsyncDisposable
 
             Interlocked.Increment(ref _session.Ep81Reports);
             Interlocked.Increment(ref _session.Ep83Reports);
+
+            // Byte 2, high nibble: battery level (8 full, 6 medium, 4 low, 2 critical, 0 empty);
+            // its lowest bit is set while charging. Published on change and every 5 s.
+            if (length > 2)
+            {
+                int batteryByte = buffer[2] >> 4;
+                if (batteryByte != lastBatteryByte ||
+                    Stopwatch.GetElapsedTime(lastBatteryWriteQpc, qpc) > TimeSpan.FromSeconds(5))
+                {
+                    lastBatteryByte = batteryByte;
+                    lastBatteryWriteQpc = qpc;
+                    D10Motion.Protocol.Ipc.BatteryStatusStore.Write(
+                        batteryRoot,
+                        (D10Motion.Protocol.Ipc.BatteryLevel)(batteryByte & 0x0E),
+                        (batteryByte & 0x01) != 0);
+                }
+            }
+
             long readMotionInputGeneration = MotionInputGeneration;
             var accelModel = new SwitchProReportParser.AccelModel(
                 _profile.AccelOffsetX, _profile.AccelOffsetY, _profile.AccelOffsetZ,
@@ -1450,6 +1473,12 @@ internal sealed class MotionSteeringEngine : IAsyncDisposable
 
             previousMotionQpc = qpc;
             ProcessWiredMotionSample(axes, qpc, readMotionInputGeneration);
+        }
+        }
+        finally
+        {
+            // A disconnected controller must not keep showing its last battery level.
+            D10Motion.Protocol.Ipc.BatteryStatusStore.Clear(batteryRoot);
         }
     }
 

@@ -2975,7 +2975,7 @@ public sealed class P0UWiredRuntime : IAsyncDisposable, IDisposable
     }
 
     private static string GetDiagnosticOutputRoot() =>
-        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "PadLab", "diagnostics");
+        Path.Combine(D10Motion.Protocol.Ipc.D10DeviceScope.DataRoot, "diagnostics");
 
     private static ulong ToUInt64(long value) => value <= 0 ? 0UL : checked((ulong)value);
 

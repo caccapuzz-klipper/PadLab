@@ -16,20 +16,27 @@ public sealed class ServiceProcessLauncher
         error = null;
         try
         {
-            var servicePath = Path.Combine(AppContext.BaseDirectory, "D10MotionService.exe");
+            string servicePath = Path.Combine(AppContext.BaseDirectory, "D10MotionService.exe");
             if (!File.Exists(servicePath))
             {
                 error = $"未找到后台程序：{servicePath}";
                 return false;
             }
 
-            Process? process = Process.Start(new ProcessStartInfo
+            var startInfo = new ProcessStartInfo
             {
                 FileName = servicePath,
                 UseShellExecute = true,
                 WorkingDirectory = AppContext.BaseDirectory,
                 WindowStyle = ProcessWindowStyle.Hidden
-            });
+            };
+            if (D10Motion.Protocol.Ipc.D10DeviceScope.InstanceId is { } deviceId)
+            {
+                // UseShellExecute requires a single argument string; instance ids contain no quotes.
+                startInfo.Arguments = $"{D10Motion.Protocol.Ipc.D10DeviceScope.DeviceArgument} \"{deviceId}\"";
+            }
+
+            Process? process = Process.Start(startInfo);
             if (process is null)
             {
                 error = "Windows 未返回 D10MotionService 进程句柄。";

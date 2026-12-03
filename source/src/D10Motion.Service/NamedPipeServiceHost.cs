@@ -35,7 +35,7 @@ internal sealed class NamedPipeServiceHost
                 }
 
                 var pipe = new NamedPipeServerStream(
-                    D10PipeProtocol.PipeName,
+                    D10DeviceScope.Scope(D10PipeProtocol.PipeName),
                     PipeDirection.InOut,
                     MaxClients,
                     PipeTransmissionMode.Byte,

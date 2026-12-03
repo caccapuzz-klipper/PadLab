@@ -1,8 +1,8 @@
-# PadLab — fork: EasySMX D10 11C0:5506, 2.4 GHz receiver 2345:E062 + Switch mode (gyroscope)
+# PadLab — fork: EasySMX D10 11C0:5506, 2.4 GHz receivers, Switch mode (gyroscope), multi-controller
 
 Unofficial fork of [Murphy605/PadLab](https://github.com/Murphy605/PadLab) v0.4.2.
-It fixes three problems with recent EasySMX D10 units. Everything else is unchanged
-from upstream.
+It fixes problems with recent EasySMX D10 units and adds multi-controller support.
+Everything else is unchanged from upstream.
 
 🇮🇹 [Italiano](#italiano) · 🇬🇧 [English](#english)
 
@@ -61,6 +61,34 @@ interfaccia 0 (`MI_00`) è un controller Xbox 360. PadLab non lo conosceva.
 - Dopo Device Setup **chiudi la finestra di setup** prima di aprire PadLab.
   Finché è aperta, PadLab non parte.
 
+**4. Più controller insieme (multi-controller)**
+
+PadLab ora gestisce più controller contemporaneamente, ognuno con il suo
+controller Xbox virtuale, profilo, calibrazione e giroscopio.
+
+- All'avvio si apre la schermata **Dispositivi**: una card per ogni controller
+  collegato, con stato (Pronto / Serve Device Setup / Aperto), tipo di
+  connessione e giroscopio sì/no.
+- Clic su una card: si apre la finestra di quel controller. "← All devices"
+  torna alla lista nello stesso punto, e la finestra del controller va nella
+  tray senza fermarsi. Le due viste si scambiano come schede.
+- Ogni controller ha il suo servizio in background e la sua cartella dati
+  (`%LOCALAPPDATA%\PadLab\devices\<id>`). Al primo avvio parte da una copia
+  delle impostazioni che avevi già.
+- Device Setup lavora solo sul controller della card cliccata, senza toccare gli
+  altri.
+- I controller virtuali creati da PadLab (ViGEm) non vengono più scambiati per
+  controller veri.
+- I ricevitori 2.4 GHz che si presentano come `045E:028E` ma non hanno il
+  giroscopio funzionano in modalità solo input, come il dongle `2345:E062`.
+- Ogni icona nella tray porta il nome del suo controller.
+
+**5. Batteria in modalità Switch**
+
+In modalità Switch (USB o Bluetooth) il livello della batteria compare sulla card
+e nella finestra del controller: 5 livelli mostrati come 5/25/50/75/100%, più
+l'indicazione di ricarica. I ricevitori 2.4 GHz non comunicano la batteria.
+
 Mappatura in modalità Switch:
 
 - I pulsanti seguono la posizione (quello in basso = A Xbox).
@@ -100,7 +128,12 @@ Provato su un D10 con ID `11C0:5506`, collegato via USB in modalità Switch:
 
 Dongle 2.4 GHz `2345:E062`: Device Setup completato, PadLab collegato e input EP81 attivo, controller Xbox virtuale visibile ai giochi.
 
-Non ancora provato: Bluetooth e uso prolungato nei giochi.
+Multi-controller: provato con due ricevitori 2.4 GHz collegati insieme. Due
+servizi separati, due controller Xbox virtuali, schermata Dispositivi e
+cambio scheda funzionanti.
+
+Non ancora provato: Bluetooth, batteria (serve un controller in modalità Switch)
+e uso prolungato nei giochi.
 
 ---
 
@@ -156,6 +189,34 @@ This revision's wireless receiver is a USB composite device. Its interface 0
 - After Device Setup, **close the setup window** before opening PadLab. While it
   is open, PadLab does not start.
 
+**4. Several controllers at once (multi-controller)**
+
+PadLab now handles several controllers at the same time, each with its own
+virtual Xbox controller, profile, calibration and gyroscope.
+
+- At startup the **Devices** screen opens: one card per connected controller,
+  with its state (Ready / Needs Device Setup / Open), connection type and gyro
+  yes/no.
+- Clicking a card opens that controller's window. "← All devices" brings the
+  list back in the same place, and the controller window goes to the tray
+  without stopping. The two views swap like tabs.
+- Each controller has its own background service and data folder
+  (`%LOCALAPPDATA%\PadLab\devices\<id>`). On first start it begins from a copy
+  of the settings you already had.
+- Device Setup works only on the clicked controller and leaves the others
+  alone.
+- PadLab's own virtual controllers (ViGEm) are no longer mistaken for real
+  ones.
+- 2.4 GHz receivers that enumerate as `045E:028E` but have no gyroscope run
+  input-only, like the `2345:E062` receiver.
+- Each tray icon is named after its controller.
+
+**5. Battery in Switch mode**
+
+In Switch mode (USB or Bluetooth) the battery level shows on the card and in the
+controller window: 5 steps shown as 5/25/50/75/100%, plus a charging flag. The
+2.4 GHz receivers do not report the battery.
+
 Mapping in Switch mode:
 
 - Buttons follow position (bottom button = Xbox A).
@@ -195,7 +256,12 @@ Tested on a D10 with ID `11C0:5506`, connected over USB in Switch mode:
 
 2.4 GHz receiver `2345:E062`: Device Setup completed, PadLab connected with EP81 input active, virtual Xbox controller visible to games.
 
-Not yet tested: Bluetooth and extended in-game use.
+Multi-controller: tested with two 2.4 GHz receivers connected together. Two
+separate services, two virtual Xbox controllers, the Devices screen and tab
+switching all work.
+
+Not yet tested: Bluetooth, battery (needs a controller in Switch mode) and
+extended in-game use.
 
 ---
 
@@ -211,6 +277,11 @@ Main new files:
   handshake and rumble.
 - `source/src/D10Motion.Core/P0U/SwitchProReportParser.cs`: report parsing and
   axis/unit conversion.
+- `source/src/D10Motion.Control/DevicePickerWindow.xaml(.cs)`: Devices screen.
+- `source/src/D10Motion.Protocol/Ipc/D10DeviceScope.cs`: per-controller pipe,
+  mutexes and data folder (`--device <InstanceId>`).
+- `source/src/D10Motion.Protocol/Ipc/BatteryStatusStore.cs`: battery level
+  shared between service and GUI.
 - `source/src/PadLab.V5.Core/SwitchProPresence.cs`: Switch-mode detection for the
   GUI.
 

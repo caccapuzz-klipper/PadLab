@@ -140,8 +140,8 @@ internal sealed class MotionCalibrationRepository
         if (string.IsNullOrWhiteSpace(rootDirectoryOverride))
         {
             string localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-            RootDirectory = Path.Combine(localAppData, "PadLab", "calibration", "v2");
-            WirelessS4RootDirectory = Path.Combine(localAppData, "PadLab", "calibration", "v3");
+            RootDirectory = Path.Combine(D10Motion.Protocol.Ipc.D10DeviceScope.DataRoot, "calibration", "v2");
+            WirelessS4RootDirectory = Path.Combine(D10Motion.Protocol.Ipc.D10DeviceScope.DataRoot, "calibration", "v3");
             WiredS4RootDirectory = WirelessS4RootDirectory;
             _previousV5RootDirectory = Path.Combine(localAppData, "PadLab", "V5", "calibration", "v2");
             _previousV5S4RootDirectory = Path.Combine(localAppData, "PadLab", "V5", "calibration", "v3");

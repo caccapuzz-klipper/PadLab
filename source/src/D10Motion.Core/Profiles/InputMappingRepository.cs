@@ -32,8 +32,7 @@ public sealed class InputMappingRepository
     public InputMappingRepository(LogService log)
     {
         RootDirectory = Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "PadLab",
+            D10Motion.Protocol.Ipc.D10DeviceScope.DataRoot,
             "service-cache");
         LegacyRootDirectory = Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),

@@ -28,10 +28,15 @@ public partial class App : System.Windows.Application
     private Mutex? _guiStartupMutex;
     private Task? _sessionEndingTask;
     private bool _sessionEndingStarted;
+    private EventWaitHandle? _activateEvent;
+    private IReadOnlyList<string> _startupArgs = Array.Empty<string>();
+    private RegisteredWaitHandle? _activateRegistration;
 
     protected override void OnStartup(StartupEventArgs e)
     {
         base.OnStartup(e);
+        D10DeviceScope.Initialize(e.Args);
+        _startupArgs = e.Args;
         _guiStartupMutex = new Mutex(false, GuiStartupMutexName);
         bool ownsGuiStartup;
         try { ownsGuiStartup = _guiStartupMutex.WaitOne(0); }
@@ -80,11 +85,19 @@ public partial class App : System.Windows.Application
             Shutdown();
             return;
         }
-        _profileAuthorityMutex = new Mutex(true, ProfileAuthorityMutexName, out bool ownsProfileAuthority);
+        if (!D10DeviceScope.IsScoped && !TryGetBatch13SmokeArguments(e.Args, out _, out _))
+        {
+            StartDevicePicker();
+            return;
+        }
+
+        _profileAuthorityMutex = new Mutex(true, D10DeviceScope.Scope(ProfileAuthorityMutexName), out bool ownsProfileAuthority);
         if (!ownsProfileAuthority)
         {
             _profileAuthorityMutex.Dispose();
             _profileAuthorityMutex = null;
+            SignalActivation(D10DeviceScope.Scope(DeviceCatalog.ActivateEventName));
+            ReleaseGuiStartupBarrier();
             Shutdown();
             return;
         }
@@ -104,10 +117,106 @@ public partial class App : System.Windows.Application
         var window = new MainWindow(_viewModel, _localizationService);
         MainWindow = window;
         window.Show();
+        if (D10DeviceScope.IsScoped)
+        {
+            ListenForActivation(D10DeviceScope.Scope(DeviceCatalog.ActivateEventName), window.ActivateFromDevicePicker);
+        }
         ReleaseGuiStartupBarrier();
         if (TryGetBatch13SmokeArguments(e.Args, out string? smokeResultPath, out int smokeHoldMilliseconds))
         {
             _ = RunBatch13LifecycleSmokeAsync(window, smokeResultPath!, smokeHoldMilliseconds);
+        }
+    }
+
+    private void StartDevicePicker()
+    {
+        string activateName = DeviceCatalog.ActivateEventName;
+        if (SignalActivation(activateName))
+        {
+            // A picker is already open: it was brought to front.
+            ReleaseGuiStartupBarrier();
+            Shutdown();
+            return;
+        }
+
+        bool dark = false;
+        try { dark = new UiSettingsStore().Load().DarkModeEnabled; } catch { }
+        bool english = string.Equals(
+            LoadDeviceSetupLanguagePreference(),
+            D10MotionControl.Localization.LanguagePreferenceStore.EnglishLanguageCode,
+            StringComparison.Ordinal);
+        ApplyTheme(dark);
+        var picker = new DevicePickerWindow(english, dark);
+        if (TryGetPickerBounds(_startupArgs, out Rect bounds))
+        {
+            picker.PlaceAt(bounds);
+        }
+        MainWindow = picker;
+        picker.Closed += (_, _) => Shutdown();
+        picker.Show();
+        ListenForActivation(activateName, picker.BringToFront);
+        ReleaseGuiStartupBarrier();
+    }
+
+    private static bool TryGetPickerBounds(IReadOnlyList<string> args, out Rect bounds)
+    {
+        bounds = Rect.Empty;
+        for (int index = 0; index < args.Count - 1; index++)
+        {
+            if (!args[index].Equals(DeviceCatalog.PickerBoundsArgument, StringComparison.OrdinalIgnoreCase))
+                continue;
+            string[] parts = args[index + 1].Split(',');
+            if (parts.Length == 4 &&
+                parts.All(x => double.TryParse(x, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out _)))
+            {
+                double[] v = parts.Select(x => double.Parse(x, System.Globalization.CultureInfo.InvariantCulture)).ToArray();
+                if (v[2] > 100 && v[3] > 100)
+                {
+                    bounds = new Rect(v[0], v[1], v[2], v[3]);
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    private static bool SignalActivation(string name)
+    {
+        try
+        {
+            if (EventWaitHandle.TryOpenExisting(name, out EventWaitHandle? existing))
+            {
+                using (existing)
+                {
+                    existing.Set();
+                }
+
+                return true;
+            }
+        }
+        catch
+        {
+        }
+
+        return false;
+    }
+
+    private void ListenForActivation(string name, Action activate)
+    {
+        try
+        {
+            _activateEvent = new EventWaitHandle(false, EventResetMode.AutoReset, name);
+            _activateRegistration = ThreadPool.RegisterWaitForSingleObject(
+                _activateEvent,
+                (_, _) => Dispatcher.BeginInvoke(activate),
+                null,
+                Timeout.Infinite,
+                executeOnlyOnce: false);
+        }
+        catch
+        {
+            // Activation from the picker is a convenience only.
         }
     }
 
@@ -507,6 +616,8 @@ public partial class App : System.Windows.Application
         }
 
         ReleaseGuiStartupBarrier();
+        _activateRegistration?.Unregister(null);
+        _activateEvent?.Dispose();
 
         base.OnExit(e);
     }

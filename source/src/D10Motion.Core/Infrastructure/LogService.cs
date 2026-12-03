@@ -30,8 +30,7 @@ public sealed class LogService : IDisposable
         ProcessId = Environment.ProcessId;
 
         var logDirectory = Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "PadLab",
+            D10Motion.Protocol.Ipc.D10DeviceScope.DataRoot,
             "logs");
         string sessionStamp = SessionStartedAtUtc.ToString("yyyyMMdd'T'HHmmssfff'Z'", CultureInfo.InvariantCulture);
         LogPath = Path.Combine(

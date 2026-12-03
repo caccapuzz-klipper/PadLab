@@ -449,8 +449,7 @@ public partial class MainWindow
     private string GetEngineeringStatePath()
     {
         string directory = IoPath.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "PadLab");
+            D10Motion.Protocol.Ipc.D10DeviceScope.DataRoot);
         return IoPath.Combine(directory, ProfileWorkspaceStateFileName);
     }
 

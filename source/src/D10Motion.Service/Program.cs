@@ -17,13 +17,16 @@ internal static class Program
 
     private static async Task<int> Main(string[] args)
     {
-        using var singleInstance = new Mutex(true, ServiceSingletonMutexName, out var createdNew);
+        // Multi-controller: "--device <InstanceId>" binds this Service to one controller and
+        // scopes its pipe, mutexes and data folder, so several Services can run side by side.
+        D10Motion.Protocol.Ipc.D10DeviceScope.Initialize(args);
+        using var singleInstance = new Mutex(true, D10Motion.Protocol.Ipc.D10DeviceScope.Scope(ServiceSingletonMutexName), out var createdNew);
         if (!createdNew)
         {
             return MachineOwnerUnavailableExitCode;
         }
 
-        using var startupBarrier = new Mutex(false, ServiceStartupMutexName);
+        using var startupBarrier = new Mutex(false, D10Motion.Protocol.Ipc.D10DeviceScope.Scope(ServiceStartupMutexName));
         bool ownsStartupBarrier;
         try { ownsStartupBarrier = startupBarrier.WaitOne(0); }
         catch (AbandonedMutexException) { ownsStartupBarrier = true; }
