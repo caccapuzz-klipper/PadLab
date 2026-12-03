@@ -9,7 +9,7 @@ namespace PadLab.V5.Core;
 public static class V5InstanceId
 {
     private static readonly Regex CandidatePattern = new(
-        @"^USB\\VID_(045E&PID_028E|11C0&PID_5506)\\[^\\]+$",
+        @"^USB\\VID_(045E&PID_028E|11C0&PID_5506|2345&PID_E062&MI_00)\\[^\\]+$",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
 
     public static bool IsTopLevelCandidate(string? instanceId) =>
@@ -21,11 +21,18 @@ public static class V5InstanceId
 /// 045E:028E: original D10 revision; the whole device is bound to xusb22 in official mode.
 /// 11C0:5506: later D10 revision; a usbccgp composite device (IF0 XInput, IF1 HID, IF2 vendor HID/EP83)
 /// whose EP83 report carries buttons/sticks but no IMU data.
+/// 2345:E062 MI_00: 2.4 GHz receiver of the 11C0:5506 revision; a usbccgp composite whose interface 0
+/// is the Xbox 360 XInput function (xusb22). Only that interface is switched to WinUSB; it carries
+/// the standard 20-byte EP81 report and EP02 rumble, but no IMU (C0/5A and C0/5C stall).
 /// </summary>
 public static class D10UsbIdentity
 {
     public const string ClassicHardwareId = "USB\\VID_045E&PID_028E";
     public const string CompositeHardwareId = "USB\\VID_11C0&PID_5506";
+    public const string ReceiverInterfaceHardwareId = "USB\\VID_2345&PID_E062&MI_00";
+
+    public static bool IsInputOnlyReceiver(string? instanceId) =>
+        instanceId?.StartsWith(ReceiverInterfaceHardwareId + "\\", StringComparison.OrdinalIgnoreCase) == true;
 
     private static readonly Regex XboxOfficialInfPattern = new(
         @"^(xbox_360.*controller.*|xusb22)\.inf$",
@@ -34,7 +41,8 @@ public static class D10UsbIdentity
     public static bool HasSupportedHardwareId(IEnumerable<string> hardwareIds) =>
         hardwareIds.Any(x =>
             x.Equals(ClassicHardwareId, StringComparison.OrdinalIgnoreCase) ||
-            x.Equals(CompositeHardwareId, StringComparison.OrdinalIgnoreCase));
+            x.Equals(CompositeHardwareId, StringComparison.OrdinalIgnoreCase) ||
+            x.Equals(ReceiverInterfaceHardwareId, StringComparison.OrdinalIgnoreCase));
 
     public static bool IsComposite(IEnumerable<string> hardwareIds) =>
         hardwareIds.Any(x => x.Equals(CompositeHardwareId, StringComparison.OrdinalIgnoreCase));

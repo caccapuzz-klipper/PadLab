@@ -1,4 +1,4 @@
-// Part of PadLab. Copyright (C) 2026 Murphy605 (original PadLab portions).
+﻿// Part of PadLab. Copyright (C) 2026 Murphy605 (original PadLab portions).
 // SPDX-License-Identifier: GPL-3.0-only
 // See LICENSE.txt and COPYRIGHT.txt; third-party notices remain applicable.
 
@@ -48,7 +48,7 @@ public static class DeviceMutationService
 
         if (!V5InstanceId.IsTopLevelCandidate(targetInstanceId))
         {
-            return new MutationExecutionResult(WorkerExitCode.InvalidArguments, false, "Worker target is not an exact top-level 045E:028E or 11C0:5506 InstanceId.");
+            return new MutationExecutionResult(WorkerExitCode.InvalidArguments, false, "Worker target is not an exact top-level 045E:028E or 11C0:5506 InstanceId, or 2345:E062 MI_00 receiver interface.");
         }
 
         RawDeviceState admission = DeviceObserver.ReadExactState(targetInstanceId);
@@ -68,7 +68,7 @@ public static class DeviceMutationService
             return new MutationExecutionResult(
                 WorkerExitCode.StateNotAdmitted,
                 false,
-                "Exact target does not expose a supported D10 hardware ID (USB\\VID_045E&PID_028E or USB\\VID_11C0&PID_5506); mutation is refused.");
+                "Exact target does not expose a supported D10 hardware ID (USB\\VID_045E&PID_028E, USB\\VID_11C0&PID_5506 or USB\\VID_2345&PID_E062&MI_00); mutation is refused.");
         }
 
         try

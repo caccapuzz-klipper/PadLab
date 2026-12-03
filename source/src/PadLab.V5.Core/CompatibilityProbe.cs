@@ -24,6 +24,11 @@ public static class CompatibilityProbe
                 return Unproven(instanceId, "Required IF0/EP81 + IF0/EP02 topology was not found.");
             }
 
+            if (D10UsbIdentity.IsInputOnlyReceiver(device.Path.InstanceId))
+            {
+                return ProbeInputOnlyReceiver(device, ep81);
+            }
+
             PipeRecord? ep83 = device.FindPipe(2, 0x83, true);
             return ep83 is not null
                 ? ProbeWired(device, ep83)
@@ -93,6 +98,35 @@ public static class CompatibilityProbe
         return Unproven(
             device.Path.InstanceId,
             "Bounded EP83 probe was inconclusive. " + string.Join(" | ", invalidFrames.Concat(transportFailures)));
+    }
+
+    // 2345:E062 receiver: standard Xbox 360 input report on EP81 (00 14 ...), no IMU channel.
+    private static CompatibilityResult ProbeInputOnlyReceiver(WinUsbExactDevice device, PipeRecord ep81)
+    {
+        var failures = new List<string>();
+        for (int attempt = 1; attempt <= 3; attempt++)
+        {
+            byte[] report = new byte[64];
+            if (!device.TryReadPipe(ep81, report, out uint transferred, out string readError))
+            {
+                failures.Add($"attempt {attempt}: {readError}");
+                continue;
+            }
+
+            if (transferred >= 2 && report[0] == 0x00 && report[1] == 0x14)
+            {
+                return new CompatibilityResult(
+                    CompatibilityStatus.CompatibleWired,
+                    device.Path.InstanceId,
+                    "Receiver24G-InputOnly",
+                    $"EP81=PASS;ATTEMPT={attempt};LENGTH={transferred};IMU=NONE",
+                    string.Empty);
+            }
+
+            failures.Add($"attempt {attempt}: length={transferred}; header={Convert.ToHexString(report.AsSpan(0, Math.Min(2, (int)transferred)))}");
+        }
+
+        return Unproven(device.Path.InstanceId, "Receiver EP81 probe was inconclusive. " + string.Join(" | ", failures));
     }
 
     private static CompatibilityResult ProbeReceiver(WinUsbExactDevice device)

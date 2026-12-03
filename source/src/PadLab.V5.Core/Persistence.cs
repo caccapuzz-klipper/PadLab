@@ -1,4 +1,4 @@
-// Part of PadLab. Copyright (C) 2026 Murphy605 (original PadLab portions).
+﻿// Part of PadLab. Copyright (C) 2026 Murphy605 (original PadLab portions).
 // SPDX-License-Identifier: GPL-3.0-only
 // See LICENSE.txt and COPYRIGHT.txt; third-party notices remain applicable.
 
@@ -82,7 +82,7 @@ public static class VerifiedDeviceStore
         ArgumentException.ThrowIfNullOrWhiteSpace(instanceId);
         if (!V5InstanceId.IsTopLevelCandidate(instanceId))
         {
-            throw new ArgumentException("Verified InstanceId is not an exact top-level 045E:028E or 11C0:5506 candidate.", nameof(instanceId));
+            throw new ArgumentException("Verified InstanceId is not an exact top-level 045E:028E / 11C0:5506 candidate or 2345:E062 MI_00 receiver interface.", nameof(instanceId));
         }
 
         LoadResult<VerifiedDeviceStoreDocument> existing = Load();

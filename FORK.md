@@ -1,7 +1,7 @@
-# PadLab — fork: EasySMX D10 11C0:5506 + Switch mode (gyroscope)
+# PadLab — fork: EasySMX D10 11C0:5506, 2.4 GHz receiver 2345:E062 + Switch mode (gyroscope)
 
 Unofficial fork of [Murphy605/PadLab](https://github.com/Murphy605/PadLab) v0.4.2.
-It fixes two problems with recent EasySMX D10 units. Everything else is unchanged
+It fixes three problems with recent EasySMX D10 units. Everything else is unchanged
 from upstream.
 
 🇮🇹 [Italiano](#italiano) · 🇬🇧 [English](#english)
@@ -46,6 +46,21 @@ standard del Pro Controller.
 - La finestra di PadLab ora riconosce il D10 in modalità Switch e avvia il
   servizio.
 
+**3. Dongle 2.4 GHz `2345:E062` (senza giroscopio)**
+
+Il dongle wireless di questa revisione è un dispositivo USB composito. La sua
+interfaccia 0 (`MI_00`) è un controller Xbox 360. PadLab non lo conosceva.
+
+- Device Setup ora riconosce il dongle e passa a WinUSB **solo l'interfaccia
+  `MI_00`**. Il ripristino rimette `xusb22.inf`.
+- PadLab legge pulsanti, stick e grilletti (EP81) e invia la vibrazione (EP02).
+  Remapping, macro, profili e vibrazione funzionano.
+- **Limite:** il dongle **non invia il giroscopio**. I comandi `C0/5A` e `C0/5C`
+  del dongle originale vengono rifiutati, e EP81 contiene solo il report Xbox
+  standard. Per il giroscopio usa la modalità Switch (punto 2).
+- Dopo Device Setup **chiudi la finestra di setup** prima di aprire PadLab.
+  Finché è aperta, PadLab non parte.
+
 Mappatura in modalità Switch:
 
 - I pulsanti seguono la posizione (quello in basso = A Xbox).
@@ -82,6 +97,8 @@ Provato su un D10 con ID `11C0:5506`, collegato via USB in modalità Switch:
 - Gravità letta sull'asse giusto.
 - Direzione del giroscopio verificata con movimento reale su entrambi gli assi.
 - PadLab riconosce il controller e avvia il servizio.
+
+Dongle 2.4 GHz `2345:E062`: Device Setup completato, PadLab collegato e input EP81 attivo, controller Xbox virtuale visibile ai giochi.
 
 Non ancora provato: Bluetooth e uso prolungato nei giochi.
 
@@ -124,6 +141,21 @@ A new HID backend was added:
 - Game rumble is forwarded to the controller's HD rumble.
 - The PadLab window now detects a D10 in Switch mode and starts the service.
 
+**3. 2.4 GHz receiver `2345:E062` (no gyroscope)**
+
+This revision's wireless receiver is a USB composite device. Its interface 0
+(`MI_00`) is an Xbox 360 controller. PadLab did not know it.
+
+- Device Setup now detects the receiver and switches **only the `MI_00`
+  interface** to WinUSB. Restore puts `xusb22.inf` back.
+- PadLab reads buttons, sticks and triggers (EP81) and sends rumble (EP02).
+  Remapping, macros, profiles and rumble work.
+- **Limitation:** the receiver **sends no gyroscope data**. The original
+  receiver's `C0/5A` and `C0/5C` requests are rejected, and EP81 carries only the
+  standard Xbox report. Use Switch mode (item 2) for the gyroscope.
+- After Device Setup, **close the setup window** before opening PadLab. While it
+  is open, PadLab does not start.
+
 Mapping in Switch mode:
 
 - Buttons follow position (bottom button = Xbox A).
@@ -160,6 +192,8 @@ Tested on a D10 with ID `11C0:5506`, connected over USB in Switch mode:
 - Gravity reads on the correct axis.
 - Gyroscope direction confirmed with real movement on both axes.
 - PadLab detects the controller and starts the service.
+
+2.4 GHz receiver `2345:E062`: Device Setup completed, PadLab connected with EP81 input active, virtual Xbox controller visible to games.
 
 Not yet tested: Bluetooth and extended in-game use.
 

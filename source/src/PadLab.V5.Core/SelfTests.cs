@@ -52,6 +52,19 @@ public static class CoreSelfTests
             @"USB\VID_11C0&PID_5506\SELFTEST", Guid.Empty, "usbccgp", @"usb.inf", composite, 0, true, false, string.Empty);
         Require(DeviceObserver.ClassifyObservedTarget(compositeOfficial).Mode == RawDeviceMode.OfficialHealthy,
             "composite on usb.inf/usbccgp -> OfficialHealthy");
+
+        // 2345:E062 2.4 GHz receiver: only its MI_00 XInput interface is a candidate.
+        Require(V5InstanceId.IsTopLevelCandidate(@"USB\VID_2345&PID_E062&MI_00\7&4C0F226&0&0000"), "receiver MI_00 candidate positive");
+        Require(!V5InstanceId.IsTopLevelCandidate(@"USB\VID_2345&PID_E062\5F0120AB"), "receiver composite parent rejected");
+        Require(!V5InstanceId.IsTopLevelCandidate(@"USB\VID_2345&PID_E062&MI_01\7&4C0F226&0&0001"), "receiver MI_01 rejected");
+        Require(D10UsbIdentity.IsInputOnlyReceiver(@"USB\VID_2345&PID_E062&MI_00\7&4C0F226&0&0000"), "receiver is input-only");
+        string[] receiver = { @"USB\VID_2345&PID_E062&REV_0110&MI_00", @"USB\VID_2345&PID_E062&MI_00" };
+        Require(D10UsbIdentity.HasSupportedHardwareId(receiver), "receiver hardware ID supported");
+        Require(D10UsbIdentity.IsOfficialInfLeaf("xusb22.inf", receiver), "receiver official INF is xusb22");
+        var receiverOfficial = new DeviceCandidate(
+            @"USB\VID_2345&PID_E062&MI_00\SELFTEST", Guid.Empty, "xusb22", @"xusb22.inf", receiver, 0, true, false, string.Empty);
+        Require(DeviceObserver.ClassifyObservedTarget(receiverOfficial).Mode == RawDeviceMode.OfficialHealthy,
+            "receiver MI_00 on xusb22 -> OfficialHealthy");
     }
 
     private static void TestRawStateReadError()

@@ -67,9 +67,16 @@ internal sealed class WinUsbDevice : IDisposable
     internal IReadOnlyList<InterfaceRecord> Interfaces { get; }
     internal D10DeviceKind Kind { get; private set; }
     internal bool IsSwitchProHid => _proHid is not null;
+
+    private const string InputOnlyReceiverPrefix = "USB\\VID_2345&PID_E062&MI_00\\";
+
+    /// <summary>True for a device that provides gamepad input and rumble but no IMU stream.</summary>
+    internal bool IsInputOnly { get; private set; }
     internal SwitchProHidTransport SwitchPro => _proHid ?? throw new InvalidOperationException("Not a Switch Pro HID device.");
     internal string KindText => _proHid is not null
         ? $"Switch Pro HID ({(_proHid.IsBluetooth ? "Bluetooth" : "USB")}) / IMU 0x30"
+        : IsInputOnly
+            ? "2.4G receiver 2345:E062 / EP81 (no IMU)"
         : Kind == D10DeviceKind.WiredUsb
             ? "USB有线 / EP83"
             : "2.4G V0.5ae / C0-5A+C0-5C";
@@ -108,7 +115,7 @@ internal sealed class WinUsbDevice : IDisposable
 
             throw new InvalidOperationException(
                 "No D10 WinUSB path was published. Keep exactly one parent " +
-                "USB\\VID_045E&PID_028E or USB\\VID_11C0&PID_5506 node bound to WinUSB.");
+                "USB\\VID_045E&PID_028E, USB\\VID_11C0&PID_5506 or USB\\VID_2345&PID_E062&MI_00 node bound to WinUSB.");
         }
 
         var failures = new List<string>();
@@ -397,6 +404,17 @@ internal sealed class WinUsbDevice : IDisposable
             _ = device.GetEp02OutputPipe();
 
             PipeRecord? ep83 = device.TryGetEp83InputPipe();
+            if (ep83 is null &&
+                candidate.InstanceId.StartsWith(InputOnlyReceiverPrefix, StringComparison.OrdinalIgnoreCase))
+            {
+                // 2345:E062 receiver: buttons/sticks/triggers on EP81 and rumble on EP02, no IMU
+                // (it stalls C0/5A and C0/5C), so it runs as a wired D10 without a motion source.
+                device.Kind = D10DeviceKind.WiredUsb;
+                device.IsInputOnly = true;
+                log("Backend auto-detected: 2.4G receiver 2345:E062 (EP81 + EP02, no IMU).");
+                return device;
+            }
+
             if (ep83 is not null)
             {
                 device.Kind = D10DeviceKind.WiredUsb;

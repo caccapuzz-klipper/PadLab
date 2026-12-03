@@ -310,7 +310,7 @@ internal sealed class MotionSteeringEngine : IAsyncDisposable
             TaskScheduler.Default);
 
         Action motionSourceLoop =
-            device.IsSwitchProHid
+            device.IsSwitchProHid || device.IsInputOnly
                 ? WaitForStopLoop
                 : device.Kind == D10DeviceKind.WiredUsb
                     ? WiredEp83ReaderLoop

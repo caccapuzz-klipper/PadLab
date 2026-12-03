@@ -1,7 +1,7 @@
 > [!IMPORTANT]
 > **Fork non ufficiale / Unofficial fork** of [Murphy605/PadLab](https://github.com/Murphy605/PadLab) 0.4.2.
-> - 🇮🇹 Aggiunge il supporto ai D10 con ID USB `11C0:5506` e il **giroscopio in modalità Switch** (Pro Controller, USB/Bluetooth, senza cambio driver).
-> - 🇬🇧 Adds support for D10 units with USB ID `11C0:5506` and the **gyroscope in Switch mode** (Pro Controller, USB/Bluetooth, no driver change).
+> - 🇮🇹 Aggiunge il supporto ai D10 con ID USB `11C0:5506`, al dongle 2.4 GHz `2345:E062` e il **giroscopio in modalità Switch** (Pro Controller, USB/Bluetooth, senza cambio driver).
+> - 🇬🇧 Adds support for D10 units with USB ID `11C0:5506`, the 2.4 GHz receiver `2345:E062` and the **gyroscope in Switch mode** (Pro Controller, USB/Bluetooth, no driver change).
 >
 > 👉 **[Cosa è stato fixato / What was fixed → FORK.md](FORK.md)** · **[Download](../../releases/latest)**
 

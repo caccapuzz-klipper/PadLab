@@ -11,11 +11,13 @@ internal static class DeviceInterfaceEnumerator
 {
     private static readonly IntPtr InvalidHandle = new(-1);
 
-    // 045E:028E = original D10 revision; 11C0:5506 = composite D10 revision (EP83 without IMU).
+    // 045E:028E = original D10 revision; 11C0:5506 = composite D10 revision (EP83 without IMU);
+    // 2345:E062 MI_00 = 2.4 GHz receiver XInput interface (EP81/EP02 only, no IMU).
     private static readonly (string PathFragment, string InstancePrefix)[] SupportedIds =
     {
         ("vid_045e&pid_028e#", "USB\\VID_045E&PID_028E\\"),
-        ("vid_11c0&pid_5506#", "USB\\VID_11C0&PID_5506\\")
+        ("vid_11c0&pid_5506#", "USB\\VID_11C0&PID_5506\\"),
+        ("vid_2345&pid_e062&mi_00#", "USB\\VID_2345&PID_E062&MI_00\\")
     };
 
     internal static IReadOnlyList<DevicePathRecord> EnumerateD10Paths()

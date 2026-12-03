@@ -67,24 +67,26 @@ index afe6851..8efcd82 100644
      {
          axes = default;
 diff --git a/src/D10Motion.Core/P0U/DeviceInterfaceEnumerator.cs b/src/D10Motion.Core/P0U/DeviceInterfaceEnumerator.cs
-index 3f2c010..fa9bbe5 100644
+index 3f2c010..5a88241 100644
 --- a/src/D10Motion.Core/P0U/DeviceInterfaceEnumerator.cs
 +++ b/src/D10Motion.Core/P0U/DeviceInterfaceEnumerator.cs
-@@ -11,6 +11,13 @@ internal static class DeviceInterfaceEnumerator
+@@ -11,6 +11,15 @@ internal static class DeviceInterfaceEnumerator
  {
      private static readonly IntPtr InvalidHandle = new(-1);
  
-+    // 045E:028E = original D10 revision; 11C0:5506 = composite D10 revision (EP83 without IMU).
++    // 045E:028E = original D10 revision; 11C0:5506 = composite D10 revision (EP83 without IMU);
++    // 2345:E062 MI_00 = 2.4 GHz receiver XInput interface (EP81/EP02 only, no IMU).
 +    private static readonly (string PathFragment, string InstancePrefix)[] SupportedIds =
 +    {
 +        ("vid_045e&pid_028e#", "USB\\VID_045E&PID_028E\\"),
-+        ("vid_11c0&pid_5506#", "USB\\VID_11C0&PID_5506\\")
++        ("vid_11c0&pid_5506#", "USB\\VID_11C0&PID_5506\\"),
++        ("vid_2345&pid_e062&mi_00#", "USB\\VID_2345&PID_E062&MI_00\\")
 +    };
 +
      internal static IReadOnlyList<DevicePathRecord> EnumerateD10Paths()
      {
          var result = new List<DevicePathRecord>();
-@@ -19,8 +26,9 @@ internal static class DeviceInterfaceEnumerator
+@@ -19,8 +28,9 @@ internal static class DeviceInterfaceEnumerator
          // be passed to WinUsb_Initialize (that produced the misleading error 87).
          EnumerateGuid(NativeMethods.D10WinUsbInterfaceGuid, result);
          return result
@@ -97,7 +99,7 @@ index 3f2c010..fa9bbe5 100644
              .Select(x => x.First())
              .ToList();
 diff --git a/src/D10Motion.Core/P0U/MotionSteeringEngine.cs b/src/D10Motion.Core/P0U/MotionSteeringEngine.cs
-index 8b94887..cd3f97b 100644
+index 8b94887..f8d4f34 100644
 --- a/src/D10Motion.Core/P0U/MotionSteeringEngine.cs
 +++ b/src/D10Motion.Core/P0U/MotionSteeringEngine.cs
 @@ -301,16 +301,20 @@ internal sealed class MotionSteeringEngine : IAsyncDisposable
@@ -117,7 +119,7 @@ index 8b94887..cd3f97b 100644
 -            device.Kind == D10DeviceKind.WiredUsb
 -                ? WiredEp83ReaderLoop
 -                : WirelessEp0ReaderLoop;
-+            device.IsSwitchProHid
++            device.IsSwitchProHid || device.IsInputOnly
 +                ? WaitForStopLoop
 +                : device.Kind == D10DeviceKind.WiredUsb
 +                    ? WiredEp83ReaderLoop
@@ -1191,10 +1193,10 @@ index 0000000..d5d79bd
 +    }
 +}
 diff --git a/src/D10Motion.Core/P0U/WinUsbDevice.cs b/src/D10Motion.Core/P0U/WinUsbDevice.cs
-index 5599cd3..bbd5df8 100644
+index 5599cd3..1e1cc00 100644
 --- a/src/D10Motion.Core/P0U/WinUsbDevice.cs
 +++ b/src/D10Motion.Core/P0U/WinUsbDevice.cs
-@@ -38,12 +38,61 @@ internal sealed class WinUsbDevice : IDisposable
+@@ -38,12 +38,68 @@ internal sealed class WinUsbDevice : IDisposable
          Interfaces = interfaces;
      }
  
@@ -1230,9 +1232,16 @@ index 5599cd3..bbd5df8 100644
 -        ? "USB有线 / EP83"
 -        : "2.4G V0.5ae / C0-5A+C0-5C";
 +    internal bool IsSwitchProHid => _proHid is not null;
++
++    private const string InputOnlyReceiverPrefix = "USB\\VID_2345&PID_E062&MI_00\\";
++
++    /// <summary>True for a device that provides gamepad input and rumble but no IMU stream.</summary>
++    internal bool IsInputOnly { get; private set; }
 +    internal SwitchProHidTransport SwitchPro => _proHid ?? throw new InvalidOperationException("Not a Switch Pro HID device.");
 +    internal string KindText => _proHid is not null
 +        ? $"Switch Pro HID ({(_proHid.IsBluetooth ? "Bluetooth" : "USB")}) / IMU 0x30"
++        : IsInputOnly
++            ? "2.4G receiver 2345:E062 / EP81 (no IMU)"
 +        : Kind == D10DeviceKind.WiredUsb
 +            ? "USB有线 / EP83"
 +            : "2.4G V0.5ae / C0-5A+C0-5C";
@@ -1259,7 +1268,7 @@ index 5599cd3..bbd5df8 100644
  
      internal static WinUsbDevice OpenUnique(Action<string> log)
      {
-@@ -51,9 +100,15 @@ internal sealed class WinUsbDevice : IDisposable
+@@ -51,9 +107,15 @@ internal sealed class WinUsbDevice : IDisposable
          IReadOnlyList<DevicePathRecord> candidates = DeviceInterfaceEnumerator.EnumerateD10Paths();
          if (candidates.Count == 0)
          {
@@ -1272,11 +1281,29 @@ index 5599cd3..bbd5df8 100644
              throw new InvalidOperationException(
                  "No D10 WinUSB path was published. Keep exactly one parent " +
 -                "USB\\VID_045E&PID_028E node bound to WinUSB.");
-+                "USB\\VID_045E&PID_028E or USB\\VID_11C0&PID_5506 node bound to WinUSB.");
++                "USB\\VID_045E&PID_028E, USB\\VID_11C0&PID_5506 or USB\\VID_2345&PID_E062&MI_00 node bound to WinUSB.");
          }
  
          var failures = new List<string>();
-@@ -432,6 +487,11 @@ internal sealed class WinUsbDevice : IDisposable
+@@ -342,6 +404,17 @@ internal sealed class WinUsbDevice : IDisposable
+             _ = device.GetEp02OutputPipe();
+ 
+             PipeRecord? ep83 = device.TryGetEp83InputPipe();
++            if (ep83 is null &&
++                candidate.InstanceId.StartsWith(InputOnlyReceiverPrefix, StringComparison.OrdinalIgnoreCase))
++            {
++                // 2345:E062 receiver: buttons/sticks/triggers on EP81 and rumble on EP02, no IMU
++                // (it stalls C0/5A and C0/5C), so it runs as a wired D10 without a motion source.
++                device.Kind = D10DeviceKind.WiredUsb;
++                device.IsInputOnly = true;
++                log("Backend auto-detected: 2.4G receiver 2345:E062 (EP81 + EP02, no IMU).");
++                return device;
++            }
++
+             if (ep83 is not null)
+             {
+                 device.Kind = D10DeviceKind.WiredUsb;
+@@ -432,6 +505,11 @@ internal sealed class WinUsbDevice : IDisposable
  
      internal byte[] ReadVendorControl(byte request, int length)
      {
@@ -1288,7 +1315,7 @@ index 5599cd3..bbd5df8 100644
          if (length <= 0 || length > ushort.MaxValue)
          {
              throw new ArgumentOutOfRangeException(nameof(length));
-@@ -486,6 +546,13 @@ internal sealed class WinUsbDevice : IDisposable
+@@ -486,6 +564,13 @@ internal sealed class WinUsbDevice : IDisposable
                  nameof(payload));
          }
  
@@ -1302,7 +1329,7 @@ index 5599cd3..bbd5df8 100644
          PipeRecord pipe = GetEp02OutputPipe();
          lock (_writeGate)
          {
-@@ -513,6 +580,12 @@ internal sealed class WinUsbDevice : IDisposable
+@@ -513,6 +598,12 @@ internal sealed class WinUsbDevice : IDisposable
  
      internal void AbortPipe(PipeRecord pipe)
      {
@@ -1315,7 +1342,7 @@ index 5599cd3..bbd5df8 100644
          _ = NativeMethods.WinUsb_AbortPipe(pipe.InterfaceHandle, pipe.PipeId);
          _ = NativeMethods.CancelIoEx(_deviceHandle, IntPtr.Zero);
      }
-@@ -520,6 +593,12 @@ internal sealed class WinUsbDevice : IDisposable
+@@ -520,6 +611,12 @@ internal sealed class WinUsbDevice : IDisposable
      internal bool TryResetPipe(PipeRecord pipe, out int errorCode)
      {
          ThrowIfDisposed();
@@ -1328,7 +1355,7 @@ index 5599cd3..bbd5df8 100644
          if (NativeMethods.WinUsb_ResetPipe(pipe.InterfaceHandle, pipe.PipeId))
          {
              errorCode = 0;
-@@ -532,6 +611,12 @@ internal sealed class WinUsbDevice : IDisposable
+@@ -532,6 +629,12 @@ internal sealed class WinUsbDevice : IDisposable
  
      internal void CancelAllIo()
      {
@@ -1341,7 +1368,7 @@ index 5599cd3..bbd5df8 100644
          _ = NativeMethods.CancelIoEx(_deviceHandle, IntPtr.Zero);
      }
  
-@@ -587,6 +672,12 @@ internal sealed class WinUsbDevice : IDisposable
+@@ -587,6 +690,12 @@ internal sealed class WinUsbDevice : IDisposable
          }
  
          _disposed = true;
@@ -1355,7 +1382,7 @@ index 5599cd3..bbd5df8 100644
          {
              _ = NativeMethods.WinUsb_AbortPipe(pipe.InterfaceHandle, pipe.PipeId);
 diff --git a/src/PadLab.V5.Core/CompatibilityProbe.cs b/src/PadLab.V5.Core/CompatibilityProbe.cs
-index 8be5e17..e45a9bc 100644
+index 8be5e17..d6e47d2 100644
 --- a/src/PadLab.V5.Core/CompatibilityProbe.cs
 +++ b/src/PadLab.V5.Core/CompatibilityProbe.cs
 @@ -8,6 +8,9 @@ public static class CompatibilityProbe
@@ -1368,7 +1395,19 @@ index 8be5e17..e45a9bc 100644
      public static CompatibilityResult ProbeExact(string instanceId)
      {
          ArgumentException.ThrowIfNullOrWhiteSpace(instanceId);
-@@ -59,7 +62,12 @@ public static class CompatibilityProbe
+@@ -21,6 +24,11 @@ public static class CompatibilityProbe
+                 return Unproven(instanceId, "Required IF0/EP81 + IF0/EP02 topology was not found.");
+             }
+ 
++            if (D10UsbIdentity.IsInputOnlyReceiver(device.Path.InstanceId))
++            {
++                return ProbeInputOnlyReceiver(device, ep81);
++            }
++
+             PipeRecord? ep83 = device.FindPipe(2, 0x83, true);
+             return ep83 is not null
+                 ? ProbeWired(device, ep83)
+@@ -59,7 +67,12 @@ public static class CompatibilityProbe
  
              receivedNonzero++;
              ReadOnlySpan<byte> actual = report.AsSpan(0, checked((int)transferred));
@@ -1382,6 +1421,42 @@ index 8be5e17..e45a9bc 100644
              {
                  return new CompatibilityResult(
                      CompatibilityStatus.CompatibleWired,
+@@ -87,6 +100,35 @@ public static class CompatibilityProbe
+             "Bounded EP83 probe was inconclusive. " + string.Join(" | ", invalidFrames.Concat(transportFailures)));
+     }
+ 
++    // 2345:E062 receiver: standard Xbox 360 input report on EP81 (00 14 ...), no IMU channel.
++    private static CompatibilityResult ProbeInputOnlyReceiver(WinUsbExactDevice device, PipeRecord ep81)
++    {
++        var failures = new List<string>();
++        for (int attempt = 1; attempt <= 3; attempt++)
++        {
++            byte[] report = new byte[64];
++            if (!device.TryReadPipe(ep81, report, out uint transferred, out string readError))
++            {
++                failures.Add($"attempt {attempt}: {readError}");
++                continue;
++            }
++
++            if (transferred >= 2 && report[0] == 0x00 && report[1] == 0x14)
++            {
++                return new CompatibilityResult(
++                    CompatibilityStatus.CompatibleWired,
++                    device.Path.InstanceId,
++                    "Receiver24G-InputOnly",
++                    $"EP81=PASS;ATTEMPT={attempt};LENGTH={transferred};IMU=NONE",
++                    string.Empty);
++            }
++
++            failures.Add($"attempt {attempt}: length={transferred}; header={Convert.ToHexString(report.AsSpan(0, Math.Min(2, (int)transferred)))}");
++        }
++
++        return Unproven(device.Path.InstanceId, "Receiver EP81 probe was inconclusive. " + string.Join(" | ", failures));
++    }
++
+     private static CompatibilityResult ProbeReceiver(WinUsbExactDevice device)
+     {
+         try
 diff --git a/src/PadLab.V5.Core/DeviceObserver.cs b/src/PadLab.V5.Core/DeviceObserver.cs
 index 44e42ab..69760f5 100644
 --- a/src/PadLab.V5.Core/DeviceObserver.cs
@@ -1408,15 +1483,21 @@ index 44e42ab..69760f5 100644
  
          if (officialBinding && !target.HasP0UInterface)
 diff --git a/src/PadLab.V5.Core/DriverMutation.cs b/src/PadLab.V5.Core/DriverMutation.cs
-index 3f9b30a..e8e3322 100644
+index 3f9b30a..988fccf 100644
 --- a/src/PadLab.V5.Core/DriverMutation.cs
 +++ b/src/PadLab.V5.Core/DriverMutation.cs
+@@ -1,4 +1,4 @@
+-// Part of PadLab. Copyright (C) 2026 Murphy605 (original PadLab portions).
++﻿// Part of PadLab. Copyright (C) 2026 Murphy605 (original PadLab portions).
+ // SPDX-License-Identifier: GPL-3.0-only
+ // See LICENSE.txt and COPYRIGHT.txt; third-party notices remain applicable.
+ 
 @@ -48,7 +48,7 @@ public static class DeviceMutationService
  
          if (!V5InstanceId.IsTopLevelCandidate(targetInstanceId))
          {
 -            return new MutationExecutionResult(WorkerExitCode.InvalidArguments, false, "Worker target is not an exact top-level 045E:028E InstanceId.");
-+            return new MutationExecutionResult(WorkerExitCode.InvalidArguments, false, "Worker target is not an exact top-level 045E:028E or 11C0:5506 InstanceId.");
++            return new MutationExecutionResult(WorkerExitCode.InvalidArguments, false, "Worker target is not an exact top-level 045E:028E or 11C0:5506 InstanceId, or 2345:E062 MI_00 receiver interface.");
          }
  
          RawDeviceState admission = DeviceObserver.ReadExactState(targetInstanceId);
@@ -1425,7 +1506,7 @@ index 3f9b30a..e8e3322 100644
                  WorkerExitCode.StateNotAdmitted,
                  false,
 -                "Exact target does not expose the required USB\\VID_045E&PID_028E hardware ID; mutation is refused.");
-+                "Exact target does not expose a supported D10 hardware ID (USB\\VID_045E&PID_028E or USB\\VID_11C0&PID_5506); mutation is refused.");
++                "Exact target does not expose a supported D10 hardware ID (USB\\VID_045E&PID_028E, USB\\VID_11C0&PID_5506 or USB\\VID_2345&PID_E062&MI_00); mutation is refused.");
          }
  
          try
@@ -1490,15 +1571,15 @@ index 3f9b30a..e8e3322 100644
  
  internal static class P0UInterfaceGuidManager
 diff --git a/src/PadLab.V5.Core/Models.cs b/src/PadLab.V5.Core/Models.cs
-index 5c89ff4..29f2a96 100644
+index 5c89ff4..8d77d75 100644
 --- a/src/PadLab.V5.Core/Models.cs
 +++ b/src/PadLab.V5.Core/Models.cs
-@@ -9,13 +9,50 @@ namespace PadLab.V5.Core;
+@@ -9,13 +9,58 @@ namespace PadLab.V5.Core;
  public static class V5InstanceId
  {
      private static readonly Regex CandidatePattern = new(
 -        @"^USB\\VID_045E&PID_028E\\[^\\]+$",
-+        @"^USB\\VID_(045E&PID_028E|11C0&PID_5506)\\[^\\]+$",
++        @"^USB\\VID_(045E&PID_028E|11C0&PID_5506|2345&PID_E062&MI_00)\\[^\\]+$",
          RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
  
      public static bool IsTopLevelCandidate(string? instanceId) =>
@@ -1510,11 +1591,18 @@ index 5c89ff4..29f2a96 100644
 +/// 045E:028E: original D10 revision; the whole device is bound to xusb22 in official mode.
 +/// 11C0:5506: later D10 revision; a usbccgp composite device (IF0 XInput, IF1 HID, IF2 vendor HID/EP83)
 +/// whose EP83 report carries buttons/sticks but no IMU data.
++/// 2345:E062 MI_00: 2.4 GHz receiver of the 11C0:5506 revision; a usbccgp composite whose interface 0
++/// is the Xbox 360 XInput function (xusb22). Only that interface is switched to WinUSB; it carries
++/// the standard 20-byte EP81 report and EP02 rumble, but no IMU (C0/5A and C0/5C stall).
 +/// </summary>
 +public static class D10UsbIdentity
 +{
 +    public const string ClassicHardwareId = "USB\\VID_045E&PID_028E";
 +    public const string CompositeHardwareId = "USB\\VID_11C0&PID_5506";
++    public const string ReceiverInterfaceHardwareId = "USB\\VID_2345&PID_E062&MI_00";
++
++    public static bool IsInputOnlyReceiver(string? instanceId) =>
++        instanceId?.StartsWith(ReceiverInterfaceHardwareId + "\\", StringComparison.OrdinalIgnoreCase) == true;
 +
 +    private static readonly Regex XboxOfficialInfPattern = new(
 +        @"^(xbox_360.*controller.*|xusb22)\.inf$",
@@ -1523,7 +1611,8 @@ index 5c89ff4..29f2a96 100644
 +    public static bool HasSupportedHardwareId(IEnumerable<string> hardwareIds) =>
 +        hardwareIds.Any(x =>
 +            x.Equals(ClassicHardwareId, StringComparison.OrdinalIgnoreCase) ||
-+            x.Equals(CompositeHardwareId, StringComparison.OrdinalIgnoreCase));
++            x.Equals(CompositeHardwareId, StringComparison.OrdinalIgnoreCase) ||
++            x.Equals(ReceiverInterfaceHardwareId, StringComparison.OrdinalIgnoreCase));
 +
 +    public static bool IsComposite(IEnumerable<string> hardwareIds) =>
 +        hardwareIds.Any(x => x.Equals(CompositeHardwareId, StringComparison.OrdinalIgnoreCase));
@@ -1546,23 +1635,29 @@ index 5c89ff4..29f2a96 100644
  {
      public static readonly Guid P0UInterfaceGuid = new("B4A83950-1347-42CE-847E-5543B3718BC8");
 diff --git a/src/PadLab.V5.Core/Persistence.cs b/src/PadLab.V5.Core/Persistence.cs
-index 677f6d6..e2b7de1 100644
+index 677f6d6..bbb5de4 100644
 --- a/src/PadLab.V5.Core/Persistence.cs
 +++ b/src/PadLab.V5.Core/Persistence.cs
+@@ -1,4 +1,4 @@
+-// Part of PadLab. Copyright (C) 2026 Murphy605 (original PadLab portions).
++﻿// Part of PadLab. Copyright (C) 2026 Murphy605 (original PadLab portions).
+ // SPDX-License-Identifier: GPL-3.0-only
+ // See LICENSE.txt and COPYRIGHT.txt; third-party notices remain applicable.
+ 
 @@ -82,7 +82,7 @@ public static class VerifiedDeviceStore
          ArgumentException.ThrowIfNullOrWhiteSpace(instanceId);
          if (!V5InstanceId.IsTopLevelCandidate(instanceId))
          {
 -            throw new ArgumentException("Verified InstanceId is not an exact top-level 045E:028E candidate.", nameof(instanceId));
-+            throw new ArgumentException("Verified InstanceId is not an exact top-level 045E:028E or 11C0:5506 candidate.", nameof(instanceId));
++            throw new ArgumentException("Verified InstanceId is not an exact top-level 045E:028E / 11C0:5506 candidate or 2345:E062 MI_00 receiver interface.", nameof(instanceId));
          }
  
          LoadResult<VerifiedDeviceStoreDocument> existing = Load();
 diff --git a/src/PadLab.V5.Core/SelfTests.cs b/src/PadLab.V5.Core/SelfTests.cs
-index dd093bb..b5bad1a 100644
+index dd093bb..135b4d4 100644
 --- a/src/PadLab.V5.Core/SelfTests.cs
 +++ b/src/PadLab.V5.Core/SelfTests.cs
-@@ -33,6 +33,25 @@ public static class CoreSelfTests
+@@ -33,6 +33,38 @@ public static class CoreSelfTests
          Require(!V5InstanceId.IsTopLevelCandidate(@"USB\VID_045E&PID_028E&IG_99\ABC123"), "IG child rejected");
          Require(!V5InstanceId.IsTopLevelCandidate(@"HID\VID_045E&PID_028E\ABC123"), "non-USB candidate rejected");
          Require(!V5InstanceId.IsTopLevelCandidate(@"USB\VID_045E&PID_028E\A\B"), "nested suffix rejected");
@@ -1585,6 +1680,19 @@ index dd093bb..b5bad1a 100644
 +            @"USB\VID_11C0&PID_5506\SELFTEST", Guid.Empty, "usbccgp", @"usb.inf", composite, 0, true, false, string.Empty);
 +        Require(DeviceObserver.ClassifyObservedTarget(compositeOfficial).Mode == RawDeviceMode.OfficialHealthy,
 +            "composite on usb.inf/usbccgp -> OfficialHealthy");
++
++        // 2345:E062 2.4 GHz receiver: only its MI_00 XInput interface is a candidate.
++        Require(V5InstanceId.IsTopLevelCandidate(@"USB\VID_2345&PID_E062&MI_00\7&4C0F226&0&0000"), "receiver MI_00 candidate positive");
++        Require(!V5InstanceId.IsTopLevelCandidate(@"USB\VID_2345&PID_E062\5F0120AB"), "receiver composite parent rejected");
++        Require(!V5InstanceId.IsTopLevelCandidate(@"USB\VID_2345&PID_E062&MI_01\7&4C0F226&0&0001"), "receiver MI_01 rejected");
++        Require(D10UsbIdentity.IsInputOnlyReceiver(@"USB\VID_2345&PID_E062&MI_00\7&4C0F226&0&0000"), "receiver is input-only");
++        string[] receiver = { @"USB\VID_2345&PID_E062&REV_0110&MI_00", @"USB\VID_2345&PID_E062&MI_00" };
++        Require(D10UsbIdentity.HasSupportedHardwareId(receiver), "receiver hardware ID supported");
++        Require(D10UsbIdentity.IsOfficialInfLeaf("xusb22.inf", receiver), "receiver official INF is xusb22");
++        var receiverOfficial = new DeviceCandidate(
++            @"USB\VID_2345&PID_E062&MI_00\SELFTEST", Guid.Empty, "xusb22", @"xusb22.inf", receiver, 0, true, false, string.Empty);
++        Require(DeviceObserver.ClassifyObservedTarget(receiverOfficial).Mode == RawDeviceMode.OfficialHealthy,
++            "receiver MI_00 on xusb22 -> OfficialHealthy");
      }
  
      private static void TestRawStateReadError()
