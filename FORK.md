@@ -72,7 +72,7 @@ Mappatura in modalità Switch:
 
 1. Installa prima **PadLab 0.4.2 ufficiale** dalla
    [release upstream](https://github.com/Murphy605/PadLab/releases/tag/v0.4.2).
-2. Scarica `PadLab-0.4.2-d10fix.zip` dalle
+2. Scarica lo zip `PadLab-0.4.2-d10fix.N.zip` più recente dalle
    [release di questo fork](../../releases) ed estrailo.
 3. Tasto destro su `install-fork.ps1` → *Esegui con PowerShell*. Si apre la
    richiesta di amministratore, poi lo script copia i file in
@@ -167,7 +167,7 @@ Mapping in Switch mode:
 
 1. Install the **official PadLab 0.4.2** first, from the
    [upstream release](https://github.com/Murphy605/PadLab/releases/tag/v0.4.2).
-2. Download `PadLab-0.4.2-d10fix.zip` from
+2. Download the latest `PadLab-0.4.2-d10fix.N.zip` from
    [this fork's releases](../../releases) and extract it.
 3. Right-click `install-fork.ps1` → *Run with PowerShell*. An administrator
    prompt appears, then the script copies the files into
